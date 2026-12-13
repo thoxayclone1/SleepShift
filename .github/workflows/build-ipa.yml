@@ -1,0 +1,135 @@
+name: Build TrollStore IPA
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: "Tạo GitHub Release để tải thẳng file .ipa trên iPhone (không cần giải nén zip)"
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  build-ipa:
+    name: Build SleepShift IPA (iOS 17 / TrollStore)
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Show Xcode version
+        run: xcodebuild -version
+
+      - name: Install XcodeGen and ldid (Procursus)
+        run: |
+          brew install xcodegen
+          brew install ldid-procursus || brew install ldid
+          which xcodegen
+          which ldid
+
+      - name: Generate Xcode project
+        run: xcodegen generate --spec project.yml
+
+      - name: Build unsigned iOS Release app
+        run: |
+          xcodebuild \
+            -project SleepShift.xcodeproj \
+            -scheme SleepShift \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            build
+
+      - name: Fakesign inside-out with ldid and package IPA
+        run: |
+          set -euo pipefail
+
+          APP_SRC="build/Build/Products/Release-iphoneos/SleepShift.app"
+          STAGE_DIR="build/Payload"
+          APP_DST="$STAGE_DIR/SleepShift.app"
+          WIDGET_DST="$APP_DST/PlugIns/SleepShiftWidget.appex"
+
+          if [ ! -d "$APP_SRC" ]; then
+            echo "ERROR: SleepShift.app not found at $APP_SRC"
+            exit 1
+          fi
+
+          rm -rf "$STAGE_DIR" dist
+          mkdir -p "$STAGE_DIR" dist
+          cp -R "$APP_SRC" "$APP_DST"
+
+          # Strip any default Xcode signature remnants or provisioning profiles
+          rm -rf "$APP_DST/_CodeSignature" "$APP_DST/embedded.mobileprovision"
+
+          if [ -d "$WIDGET_DST" ]; then
+            rm -rf "$WIDGET_DST/_CodeSignature" "$WIDGET_DST/embedded.mobileprovision"
+          else
+            echo "ERROR: Widget extension missing at $WIDGET_DST"
+            ls -la "$APP_DST/PlugIns" || true
+            exit 1
+          fi
+
+          # 1. Sign embedded dylibs first (if any)
+          if [ -d "$APP_DST/Frameworks" ]; then
+            find "$APP_DST/Frameworks" -type f -name "*.dylib" -exec ldid -S {} +
+          fi
+
+          # 2. Sign Widget Extension binary with Widget entitlements (XML + DER)
+          echo "Signing Widget Extension..."
+          ldid -SEntitlements/SleepShiftWidget.entitlements "$WIDGET_DST/SleepShiftWidget"
+
+          # 3. Sign Main App binary with Main App entitlements (XML + DER)
+          echo "Signing Main App..."
+          ldid -SEntitlements/SleepShift.entitlements "$APP_DST/SleepShift"
+
+          # 4. Verify embedded entitlements
+          echo "=== Main App Entitlements ==="
+          ldid -e "$APP_DST/SleepShift"
+          echo "=== Widget Extension Entitlements ==="
+          ldid -e "$WIDGET_DST/SleepShiftWidget"
+
+          # 5. Zip Payload into TrollStore .ipa
+          (cd build && zip -qry "../dist/NhipNgu-TrollStore.ipa" Payload)
+          ls -lh dist/NhipNgu-TrollStore.ipa
+
+      - name: Upload IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: NhipNgu-TrollStore-IPA
+          path: dist/NhipNgu-TrollStore.ipa
+          retention-days: 30
+
+      - name: Publish GitHub Release (direct .ipa download for iPhone)
+        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish_release == true)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+          else
+            TAG="build-${GITHUB_RUN_NUMBER}"
+          fi
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/NhipNgu-TrollStore.ipa --clobber
+          else
+            gh release create "$TAG" dist/NhipNgu-TrollStore.ipa \
+              --title "Nhịp Ngủ (${TAG})" \
+              --notes "File cài trực tiếp qua TrollStore trên iPhone iOS 17.0. Sau khi cài, nếu chưa thấy Widget hãy mở TrollStore → Settings → Reload Icon Cache."
+          fi
