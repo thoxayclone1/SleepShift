@@ -15,11 +15,33 @@ struct SleepWindowSegment: Identifiable, Sendable {
     let id: UUID
     let day: Date
     let dayLabel: String
+    /// Estimated actual sleep onset offset in hours relative to anchor day 00:00.
     let startOffsetHours: Double
+    /// Wake-up time offset in hours relative to anchor day 00:00.
     let endOffsetHours: Double
     let kind: SleepKind
-    let startTime: Date
-    let endTime: Date
+    let inBedTime: Date
+    let sleepOnsetTime: Date
+    let wakeTime: Date
+}
+
+struct SleepCycleOption: Identifiable, Sendable {
+    let id: Int
+    let cycles: Int
+    let sleepHours: Double
+    let wakeTime: Date
+    let label: String
+    let isRecommended: Bool
+}
+
+struct DailyBiologicalAnchors: Sendable {
+    let wakeMinutes: Int
+    let morningLightEndMinutes: Int
+    let caffeineCutoffMinutes: Int
+    let dimLightMinutes: Int
+    let lightsOutMinutes: Int
+    let estimatedOnsetMinutes: Int
+    let estimatedCBTMinMinutes: Int
 }
 
 struct SleepSummaryMetrics: Sendable {
@@ -30,9 +52,17 @@ struct SleepSummaryMetrics: Sendable {
     let napSessionsCount: Int
     let averageDailyHours: Double
     let averageMainHours: Double
+    let averageTimeInBedHours: Double
+    let averageSleepEfficiency: Double?
+    let averageOnsetLatencyMinutes: Int?
+    let averageWASOMinutes: Int?
     let totalSleepDebtHours: Double
-    let averageBedtimeMinutes: Int?
+    let averageInBedMinutes: Int?
+    let averageSleepOnsetMinutes: Int?
     let averageWakeMinutes: Int?
+    let averageSleepMidpointMinutes: Int?
+    let estimatedCBTMinMinutes: Int?
+    let socialJetlagMinutes: Int?
     let bedtimeDeviationMinutes: Int?
     let wakeDeviationMinutes: Int?
     let tiredCount: Int
@@ -41,34 +71,30 @@ struct SleepSummaryMetrics: Sendable {
 enum PromptMode: String, CaseIterable, Identifiable, Sendable {
     case shiftSchedule
     case healthReview
+    case cbtiAnalysis
     case rawLog
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
-        case .shiftSchedule: return "Đổi lịch ngủ"
-        case .healthReview: return "Đánh giá sức khỏe"
-        case .rawLog: return "Bảng nhật ký"
+        case .shiftSchedule: return "Đổi lịch"
+        case .healthReview: return "Sức khỏe"
+        case .cbtiAnalysis: return "CBT-I"
+        case .rawLog: return "Nhật ký"
         }
     }
 
     var subtitle: String {
         switch self {
         case .shiftSchedule:
-            return "Lập lộ trình dịch chuyển giờ ngủ từng ngày theo lịch làm việc mới"
+            return "Lộ trình dịch chuyển nhịp sinh học từng ngày theo chuẩn ánh sáng & caffeine"
         case .healthReview:
-            return "Phân tích nợ ngủ, độ lệch nhịp sinh học và sức khỏe gần đây"
+            return "Phân tích nợ ngủ, Social Jetlag, hiệu suất ngủ và sức khỏe tổng quát"
+        case .cbtiAnalysis:
+            return "Xuất chuẩn Consensus Sleep Diary (TIB, SOL, WASO, TST, SE%) để tư vấn khó ngủ"
         case .rawLog:
-            return "Chỉ xuất dữ liệu giờ ngủ gọn gàng để bạn tự hỏi AI theo ý muốn"
-        }
-    }
-
-    var iconName: String {
-        switch self {
-        case .shiftSchedule: return "arrow.triangle.2.circlepath"
-        case .healthReview: return "heart.text.square.fill"
-        case .rawLog: return "tablecells"
+            return "Chỉ xuất bảng số liệu đầy đủ để bạn tự đặt câu hỏi theo ý muốn"
         }
     }
 }
@@ -82,7 +108,7 @@ struct ShiftGoalConfig: Equatable, Sendable {
 }
 
 enum SleepAnalytics {
-    /// Returns completed sessions whose anchorDate falls within the last `days` calendar days (including today).
+    /// Returns completed sessions whose wake-up day falls within the last `days` calendar days (including today).
     static func completedSessions(in sessions: [SleepSession], lastDays days: Int, referenceDate: Date = Date()) -> [SleepSession] {
         let cal = Calendar.current
         let todayStart = cal.startOfDay(for: referenceDate)
@@ -93,10 +119,10 @@ enum SleepAnalytics {
 
         return sessions
             .filter { session in
-                guard let end = session.endTime else { return false }
-                return end >= windowStart && end < windowEnd
+                guard let wake = session.wakeTime else { return false }
+                return wake >= windowStart && wake < windowEnd
             }
-            .sorted { $0.startTime < $1.startTime }
+            .sorted { $0.inBedTime < $1.inBedTime }
     }
 
     static func dailyPoints(from sessions: [SleepSession], lastDays days: Int, referenceDate: Date = Date()) -> [DailySleepPoint] {
@@ -139,10 +165,11 @@ enum SleepAnalytics {
         let completed = completedSessions(in: sessions, lastDays: days, referenceDate: referenceDate)
 
         return completed.compactMap { session in
-            guard let end = session.endTime else { return nil }
-            let dayStart = cal.startOfDay(for: end)
-            let startOffset = session.startTime.timeIntervalSince(dayStart) / 3600.0
-            let endOffset = end.timeIntervalSince(dayStart) / 3600.0
+            guard let wake = session.wakeTime else { return nil }
+            let dayStart = cal.startOfDay(for: wake)
+            let onset = min(session.estimatedSleepOnset, wake)
+            let startOffset = onset.timeIntervalSince(dayStart) / 3600.0
+            let endOffset = wake.timeIntervalSince(dayStart) / 3600.0
             let clampedStart = max(-12.0, min(24.0, startOffset))
             let clampedEnd = max(clampedStart + 0.15, min(24.0, endOffset))
             let label = days <= 7 ? SleepFormatting.formatWeekdayShort(dayStart) : SleepFormatting.formatShortDay(dayStart)
@@ -153,10 +180,75 @@ enum SleepAnalytics {
                 startOffsetHours: clampedStart,
                 endOffsetHours: clampedEnd,
                 kind: session.kind,
-                startTime: session.startTime,
-                endTime: end
+                inBedTime: session.inBedTime,
+                sleepOnsetTime: onset,
+                wakeTime: wake
             )
         }
+    }
+
+    /// Computes optimal 90-minute ultradian sleep cycle wake times when going to bed right now with `onsetDelayMinutes`.
+    static func suggestedWakeOptions(from inBedTime: Date = Date(), onsetDelayMinutes: Int) -> [SleepCycleOption] {
+        let onset = inBedTime.addingTimeInterval(TimeInterval(max(0, onsetDelayMinutes) * 60))
+        let cycleSpecs: [(cycles: Int, hours: Double, label: String, recommended: Bool)] = [
+            (4, 6.0, "4 chu kỳ (6g)", false),
+            (5, 7.5, "5 chu kỳ (7g30)", true),
+            (6, 9.0, "6 chu kỳ (9g)", false)
+        ]
+        return cycleSpecs.map { spec in
+            SleepCycleOption(
+                id: spec.cycles,
+                cycles: spec.cycles,
+                sleepHours: spec.hours,
+                wakeTime: onset.addingTimeInterval(spec.hours * 3600.0),
+                label: spec.label,
+                isRecommended: spec.recommended
+            )
+        }
+    }
+
+    /// Reverse calculator: given desired wake time and SOL, recommends lights-out times for 4, 5, and 6 cycles.
+    static func suggestedBedtimeOptions(forWakeTime wakeTime: Date, onsetDelayMinutes: Int) -> [SleepCycleOption] {
+        let solSeconds = TimeInterval(max(0, onsetDelayMinutes) * 60)
+        let cycleSpecs: [(cycles: Int, hours: Double, label: String, recommended: Bool)] = [
+            (6, 9.0, "6 chu kỳ (9g ngủ)", false),
+            (5, 7.5, "5 chu kỳ (7g30 ngủ)", true),
+            (4, 6.0, "4 chu kỳ (6g ngủ)", false)
+        ]
+        return cycleSpecs.map { spec in
+            let lightsOut = wakeTime.addingTimeInterval(-(spec.hours * 3600.0 + solSeconds))
+            return SleepCycleOption(
+                id: spec.cycles,
+                cycles: spec.cycles,
+                sleepHours: spec.hours,
+                wakeTime: lightsOut,
+                label: spec.label,
+                isRecommended: spec.recommended
+            )
+        }
+    }
+
+    /// Daily circadian anchors derived from either recent 7-day average wake/bedtime or target settings.
+    static func biologicalAnchors(from metrics: SleepSummaryMetrics, settings: UserSleepSettings) -> DailyBiologicalAnchors {
+        let wake = metrics.averageWakeMinutes ?? settings.targetWakeMinutes
+        let onset = metrics.averageSleepOnsetMinutes ?? ((settings.targetBedtimeMinutes + settings.defaultOnsetDelayMinutes) % 1440)
+        let lightsOut = ((onset - settings.defaultOnsetDelayMinutes) % 1440 + 1440) % 1440
+        let lightEnd = (wake + 60) % 1440
+        // Clinical caffeine half-life ~5-6h -> cutoff ~9h before target sleep onset
+        let caffeineCutoff = ((onset - 9 * 60) % 1440 + 1440) % 1440
+        let dimLight = ((lightsOut - 60) % 1440 + 1440) % 1440
+        // Core body temperature minimum (CBTmin) typically occurs ~2h before habitual wake time
+        let cbtMin = ((wake - 120) % 1440 + 1440) % 1440
+
+        return DailyBiologicalAnchors(
+            wakeMinutes: wake,
+            morningLightEndMinutes: lightEnd,
+            caffeineCutoffMinutes: caffeineCutoff,
+            dimLightMinutes: dimLight,
+            lightsOutMinutes: lightsOut,
+            estimatedOnsetMinutes: onset,
+            estimatedCBTMinMinutes: cbtMin
+        )
     }
 
     static func summaryMetrics(
@@ -174,24 +266,64 @@ enum SleepAnalytics {
 
         let mainSessions = completed.filter { $0.kind == .main }
         let napSessions = completed.filter { $0.kind == .nap }
+        let circadianPool = mainSessions.isEmpty ? completed : mainSessions
+
         let avgMain = mainSessions.isEmpty
             ? 0.0
             : mainSessions.reduce(0.0) { $0 + $1.durationHours } / Double(mainSessions.count)
 
-        // Sleep debt across logged days (positive = owed sleep, negative = surplus)
+        let avgTIB = circadianPool.isEmpty
+            ? 0.0
+            : circadianPool.reduce(0.0) { $0 + $1.timeInBedHours } / Double(circadianPool.count)
+
+        let efficiencies = circadianPool.compactMap { $0.sleepEfficiencyPercent() }
+        let avgSE = efficiencies.isEmpty ? nil : efficiencies.reduce(0.0, +) / Double(efficiencies.count)
+
+        let avgSOL: Int? = circadianPool.isEmpty
+            ? nil
+            : Int((Double(circadianPool.reduce(0) { $0 + $1.onsetDelayMinutes }) / Double(circadianPool.count)).rounded())
+
+        let avgWASO: Int? = circadianPool.isEmpty
+            ? nil
+            : Int((Double(circadianPool.reduce(0) { $0 + $1.awakeDuringNightMinutes }) / Double(circadianPool.count)).rounded())
+
         let debt = loggedDays.reduce(0.0) { acc, day in
             acc + (targetSleepHours - day.totalHours)
         }
 
-        // Use main sessions for circadian bedtime/wake averages; fall back to all completed if no main
-        let circadianPool = mainSessions.isEmpty ? completed : mainSessions
-        let bedMinutes = circadianPool.map { SleepFormatting.minutesOfDay(from: $0.startTime) }
-        let wakeMinutes = circadianPool.compactMap { $0.endTime }.map { SleepFormatting.minutesOfDay(from: $0) }
+        let inBedMinutes = circadianPool.map { SleepFormatting.minutesOfDay(from: $0.inBedTime) }
+        let onsetMinutes = circadianPool.map { SleepFormatting.minutesOfDay(from: $0.estimatedSleepOnset) }
+        let wakeMinutes = circadianPool.compactMap { $0.wakeTime }.map { SleepFormatting.minutesOfDay(from: $0) }
+        let midpointMinutes = circadianPool.compactMap { $0.sleepMidpoint }.map { SleepFormatting.minutesOfDay(from: $0) }
 
-        let avgBed = circularMeanMinutes(bedMinutes)
+        let avgInBed = circularMeanMinutes(inBedMinutes)
+        let avgOnset = circularMeanMinutes(onsetMinutes)
         let avgWake = circularMeanMinutes(wakeMinutes)
-        let bedDev = avgBed.flatMap { circularMeanAbsoluteDeviation(bedMinutes, mean: $0) }
+        let avgMidpoint = circularMeanMinutes(midpointMinutes)
+        let estimatedCBTMin = avgWake.map { (($0 - 120) % 1440 + 1440) % 1440 }
+
+        let bedDev = avgOnset.flatMap { circularMeanAbsoluteDeviation(onsetMinutes, mean: $0) }
         let wakeDev = avgWake.flatMap { circularMeanAbsoluteDeviation(wakeMinutes, mean: $0) }
+
+        // Social Jetlag: |MS_weekend - MS_weekday| (Roenneberg et al.)
+        let cal = Calendar.current
+        let weekdayMidpoints = circadianPool.compactMap { session -> Int? in
+            guard let mid = session.sleepMidpoint, let wake = session.wakeTime else { return nil }
+            let wd = cal.component(.weekday, from: wake) // 1 = Sun, 7 = Sat
+            return (wd == 1 || wd == 7) ? nil : SleepFormatting.minutesOfDay(from: mid)
+        }
+        let weekendMidpoints = circadianPool.compactMap { session -> Int? in
+            guard let mid = session.sleepMidpoint, let wake = session.wakeTime else { return nil }
+            let wd = cal.component(.weekday, from: wake)
+            return (wd == 1 || wd == 7) ? SleepFormatting.minutesOfDay(from: mid) : nil
+        }
+        let socialJetlag: Int? = {
+            guard let wkMean = circularMeanMinutes(weekdayMidpoints),
+                  let weMean = circularMeanMinutes(weekendMidpoints) else {
+                return nil
+            }
+            return abs(shortestCircularShiftMinutes(from: wkMean, to: weMean))
+        }()
 
         let tiredCount = completed.filter { $0.feeling == .tired || $0.feeling == .exhausted }.count
 
@@ -203,9 +335,17 @@ enum SleepAnalytics {
             napSessionsCount: napSessions.count,
             averageDailyHours: avgDaily,
             averageMainHours: avgMain,
+            averageTimeInBedHours: avgTIB,
+            averageSleepEfficiency: avgSE,
+            averageOnsetLatencyMinutes: avgSOL,
+            averageWASOMinutes: avgWASO,
             totalSleepDebtHours: debt,
-            averageBedtimeMinutes: avgBed,
+            averageInBedMinutes: avgInBed,
+            averageSleepOnsetMinutes: avgOnset,
             averageWakeMinutes: avgWake,
+            averageSleepMidpointMinutes: avgMidpoint,
+            estimatedCBTMinMinutes: estimatedCBTMin,
+            socialJetlagMinutes: socialJetlag,
             bedtimeDeviationMinutes: bedDev,
             wakeDeviationMinutes: wakeDev,
             tiredCount: tiredCount
@@ -227,8 +367,7 @@ enum SleepAnalytics {
         if meanAngle < 0 {
             meanAngle += twoPi
         }
-        let result = Int(((meanAngle / twoPi) * 1440.0).rounded()) % 1440
-        return result
+        return Int(((meanAngle / twoPi) * 1440.0).rounded()) % 1440
     }
 
     /// Circular mean absolute deviation in minutes [0, 720].
@@ -243,7 +382,7 @@ enum SleepAnalytics {
     }
 
     /// Shortest signed circular difference from `current` to `target` in minutes (-720...+720).
-    /// Negative means moving earlier; positive means moving later.
+    /// Negative = Phase Advance (earlier); Positive = Phase Delay (later).
     static func shortestCircularShiftMinutes(from current: Int, to target: Int) -> Int {
         var diff = ((target - current) % 1440 + 1440) % 1440
         if diff > 720 {
@@ -272,116 +411,141 @@ enum SleepAnalytics {
 
         switch mode {
         case .shiftSchedule:
-            lines.append("Tôi cần bạn đóng vai chuyên gia về giấc ngủ & nhịp sinh học (circadian rhythm) để giúp tôi điều chỉnh giờ ngủ sang lịch làm việc mới một cách an toàn, ít mệt mỏi và tốt cho sức khỏe.")
+            lines.append("Hãy đóng vai chuyên gia y học giấc ngủ & nhịp sinh học (Chronobiology) giúp tôi lập kế hoạch dịch chuyển giờ ngủ sang lịch làm việc mới một cách khoa học, an toàn theo đường cong đáp ứng pha (Phase Response Curve) và bảo vệ sức khỏe.")
             lines.append("")
         case .healthReview:
-            lines.append("Hãy đóng vai chuyên gia sức khỏe giấc ngủ, phân tích chi tiết nhật ký giấc ngủ gần đây của tôi và đưa ra nhận xét thực tế, dễ áp dụng.")
+            lines.append("Hãy đóng vai chuyên gia sức khỏe giấc ngủ & tâm lý hành vi (CBT-I), phân tích nhật ký giấc ngủ chuẩn Consensus Sleep Diary gần đây của tôi và đưa ra khuyến nghị thực tế, tránh gây lo âu không cần thiết.")
+            lines.append("")
+        case .cbtiAnalysis:
+            lines.append("Hãy đóng vai chuyên gia trị liệu hành vi nhận thức cho mất ngủ (CBT-I). Dưới đây là nhật ký giấc ngủ theo chuẩn Consensus Sleep Diary (TIB, SOL, WASO, TST, SE%) của tôi. Hãy đánh giá hiệu suất giấc ngủ, thời gian vào giấc, tình trạng thức giấc giữa đêm và đề xuất điều chỉnh cửa sổ ngủ (Sleep Window) an toàn.")
             lines.append("")
         case .rawLog:
-            lines.append("# Nhật ký giấc ngủ \(days) ngày gần nhất")
+            lines.append("# Nhật ký giấc ngủ chuẩn Consensus Sleep Diary (\(days) ngày gần nhất)")
             lines.append("")
         }
 
-        // Section 1: Sleep log table
+        // Section 1: Detailed Consensus Sleep Diary Table
         lines.append("## 1. Nhật ký giấc ngủ (\(days) ngày gần nhất)")
         if completed.isEmpty {
-            lines.append("- (Chưa có giấc ngủ nào được ghi nhận trong \(days) ngày qua)")
+            lines.append("- (Chưa có giấc ngủ hoàn tất trong \(days) ngày qua)")
         } else {
-            lines.append("| Ngày thức dậy | Đi ngủ | Thức dậy | Thời lượng | Loại | Cảm giác | Ghi chú |")
-            lines.append("|---|---|---|---|---|---|---|")
+            lines.append("| Ngày dậy | Lên giường | Vào giấc (~SOL) | Thức dậy | Ngủ thực (TST) | Hiệu suất (SE) | Tỉnh đêm (WASO) | Loại | Cảm giác | Ghi chú |")
+            lines.append("|---|---|---|---|---|---|---|---|---|---|")
             for session in completed {
-                guard let end = session.endTime else { continue }
-                let dayStr = SleepFormatting.formatFullDate(end)
-                let startStr = SleepFormatting.formatTime(session.startTime)
-                let endStr = SleepFormatting.formatTime(end)
-                let crossesDay = !Calendar.current.isDate(session.startTime, inSameDayAs: end)
-                let startDisplay = crossesDay ? "\(startStr) (hôm trước)" : startStr
-                let durStr = SleepFormatting.formatDuration(session.durationSeconds, compact: true)
+                guard let wake = session.wakeTime else { continue }
+                let dayStr = SleepFormatting.formatFullDate(wake)
+                let crossesDay = !Calendar.current.isDate(session.inBedTime, inSameDayAs: wake)
+                let bedStr = SleepFormatting.formatTime(session.inBedTime) + (crossesDay ? " (-1d)" : "")
+                let onsetStr = "\(SleepFormatting.formatTime(session.estimatedSleepOnset)) (+\(session.onsetDelayMinutes)p)"
+                let wakeStr = SleepFormatting.formatTime(wake)
+                let tstStr = SleepFormatting.formatDuration(session.actualSleepSeconds(), compact: true)
+                let seStr = session.sleepEfficiencyPercent().map { "\(Int($0.rounded()))%" } ?? "-"
+                let wasoStr = session.awakeDuringNightMinutes > 0 ? "\(session.awakeDuringNightMinutes)p" : "0p"
                 let kindStr = session.kind.shortTitle
                 let feelingStr = session.feeling.map { "\($0.emoji) \($0.shortLabel)" } ?? "-"
-                let cleanNote = session.note.trimmingCharacters(in: .whitespacesAndNewlines)
+                let cleanNote = session.note
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
                     .replacingOccurrences(of: "|", with: "/")
                     .replacingOccurrences(of: "\n", with: " ")
                 let noteStr = cleanNote.isEmpty ? "-" : cleanNote
-                lines.append("| \(dayStr) | \(startDisplay) | \(endStr) | \(durStr) | \(kindStr) | \(feelingStr) | \(noteStr) |")
+                lines.append("| \(dayStr) | \(bedStr) | \(onsetStr) | \(wakeStr) | \(tstStr) | \(seStr) | \(wasoStr) | \(kindStr) | \(feelingStr) | \(noteStr) |")
             }
         }
 
-        // Section 2: Computed stats
+        // Section 2: Clinical & Circadian Biomarkers
         lines.append("")
-        lines.append("## 2. Thống kê tổng hợp (\(metrics.loggedDaysCount)/\(days) ngày có dữ liệu)")
-        lines.append("- Tổng số giấc đã ghi: \(metrics.totalSessionsCount) (\(metrics.mainSessionsCount) giấc chính, \(metrics.napSessionsCount) giấc phụ/ngủ trưa)")
-        lines.append("- Thời lượng ngủ trung bình/ngày: \(SleepFormatting.formatHours(metrics.averageDailyHours, compact: true)) (mục tiêu cá nhân: \(SleepFormatting.formatHours(settings.targetSleepHours, compact: true)))")
-        if let avgBed = metrics.averageBedtimeMinutes {
-            let devText = metrics.bedtimeDeviationMinutes.map { " (dao động TB ±\($0) phút)" } ?? ""
-            lines.append("- Giờ đi ngủ trung bình: \(SleepFormatting.formatMinutesOfDay(avgBed))\(devText)")
+        lines.append("## 2. Chỉ số sinh học & thống kê (\(metrics.loggedDaysCount)/\(days) ngày có ghi)")
+        lines.append("- Tổng số giấc: \(metrics.totalSessionsCount) (\(metrics.mainSessionsCount) giấc chính, \(metrics.napSessionsCount) giấc phụ)")
+        lines.append("- Thời lượng ngủ thực TB/ngày (TST): \(SleepFormatting.formatHours(metrics.averageDailyHours, compact: true)) | Trên giường TB (TIB): \(SleepFormatting.formatHours(metrics.averageTimeInBedHours, compact: true)) | Mục tiêu: \(SleepFormatting.formatHours(settings.targetSleepHours, compact: true))")
+        if let se = metrics.averageSleepEfficiency {
+            let solTxt = metrics.averageOnsetLatencyMinutes.map { "\($0)p" } ?? "-"
+            let wasoTxt = metrics.averageWASOMinutes.map { "\($0)p" } ?? "0p"
+            lines.append("- Hiệu suất giấc ngủ TB (SE): \(Int(se.rounded()))% (chuẩn khỏe ≥85%) | Vào giấc TB (SOL): \(solTxt) | Tỉnh giữa đêm TB (WASO): \(wasoTxt)")
+        }
+        if let avgInBed = metrics.averageInBedMinutes, let avgOnset = metrics.averageSleepOnsetMinutes {
+            let devTxt = metrics.bedtimeDeviationMinutes.map { " (dao động ±\($0)p)" } ?? ""
+            lines.append("- Giờ lên giường TB: \(SleepFormatting.formatMinutesOfDay(avgInBed)) → Vào giấc TB: \(SleepFormatting.formatMinutesOfDay(avgOnset))\(devTxt)")
         }
         if let avgWake = metrics.averageWakeMinutes {
-            let devText = metrics.wakeDeviationMinutes.map { " (dao động TB ±\($0) phút)" } ?? ""
-            lines.append("- Giờ thức dậy trung bình: \(SleepFormatting.formatMinutesOfDay(avgWake))\(devText)")
+            let devTxt = metrics.wakeDeviationMinutes.map { " (dao động ±\($0)p)" } ?? ""
+            lines.append("- Giờ thức dậy TB: \(SleepFormatting.formatMinutesOfDay(avgWake))\(devTxt)")
+        }
+        if let mid = metrics.averageSleepMidpointMinutes, let cbtMin = metrics.estimatedCBTMinMinutes {
+            lines.append("- Điểm giữa giấc ngủ (Sleep Midpoint): \(SleepFormatting.formatMinutesOfDay(mid)) | Ước tính đáy thân nhiệt sinh học (CBTmin): ~\(SleepFormatting.formatMinutesOfDay(cbtMin))")
+        }
+        if let sjl = metrics.socialJetlagMinutes {
+            lines.append("- Lệch nhịp cuối tuần (Social Jetlag): \(SleepFormatting.formatDuration(TimeInterval(sjl * 60), compact: true))")
         }
         if metrics.loggedDaysCount > 0 {
             if metrics.totalSleepDebtHours > 0.25 {
                 lines.append("- Ước tính nợ ngủ tích lũy: thiếu \(SleepFormatting.formatHours(metrics.totalSleepDebtHours, compact: true)) trong \(metrics.loggedDaysCount) ngày")
             } else if metrics.totalSleepDebtHours < -0.25 {
-                lines.append("- Ước tính quỹ ngủ: dư \(SleepFormatting.formatHours(abs(metrics.totalSleepDebtHours), compact: true)) so với mục tiêu")
+                lines.append("- Quỹ ngủ: dư \(SleepFormatting.formatHours(abs(metrics.totalSleepDebtHours), compact: true)) so với mục tiêu")
             } else {
-                lines.append("- Ước tính quỹ ngủ: cân bằng so với mục tiêu")
+                lines.append("- Quỹ ngủ: cân bằng so với mục tiêu")
             }
         }
         if metrics.tiredCount > 0 {
-            lines.append("- Số lần đánh dấu mệt/rất mệt khi thức dậy: \(metrics.tiredCount)")
+            lines.append("- Số lần đánh dấu hơi mệt/rất mệt khi dậy: \(metrics.tiredCount)")
         }
 
         let profileContext = settings.userHealthContext.trimmingCharacters(in: .whitespacesAndNewlines)
         if !profileContext.isEmpty {
-            lines.append("- Thông tin cá nhân: \(profileContext)")
+            lines.append("- Hồ sơ cá nhân: \(profileContext)")
         }
 
-        // Mode-specific section
         switch mode {
         case .shiftSchedule:
             let cal = Calendar.current
             let todayStart = cal.startOfDay(for: referenceDate)
             let targetStart = cal.startOfDay(for: shiftGoal.switchStartDate)
             let daysRemaining = max(1, cal.dateComponents([.day], from: todayStart, to: targetStart).day ?? 1)
+            let plannedLightsOut = ((shiftGoal.targetBedtimeMinutes - settings.defaultOnsetDelayMinutes) % 1440 + 1440) % 1440
 
             lines.append("")
-            lines.append("## 3. Mục tiêu lịch ngủ mới")
-            lines.append("- Giờ muốn đi ngủ mới: \(SleepFormatting.formatMinutesOfDay(shiftGoal.targetBedtimeMinutes))")
+            lines.append("## 3. Mục tiêu chuyển đổi lịch ngủ")
+            lines.append("- Giờ cần vào giấc mới: \(SleepFormatting.formatMinutesOfDay(shiftGoal.targetBedtimeMinutes)) (tức lên giường tắt máy lúc ~\(SleepFormatting.formatMinutesOfDay(plannedLightsOut)) với thời gian vào giấc ~\(settings.defaultOnsetDelayMinutes)p)")
             lines.append("- Giờ cần thức dậy mới: \(SleepFormatting.formatMinutesOfDay(shiftGoal.targetWakeMinutes))")
-            lines.append("- Thời lượng ngủ mong muốn: \(SleepFormatting.formatHours(shiftGoal.targetSleepHours, compact: true))/ngày")
-            lines.append("- Ngày bắt đầu áp dụng lịch mới: \(SleepFormatting.formatFullDate(shiftGoal.switchStartDate)) (còn \(daysRemaining) ngày kể từ hôm nay \(SleepFormatting.formatFullDate(referenceDate)))")
+            lines.append("- Thời lượng ngủ thực mong muốn: \(SleepFormatting.formatHours(shiftGoal.targetSleepHours, compact: true))/ngày")
+            lines.append("- Ngày bắt đầu lịch mới: \(SleepFormatting.formatFullDate(shiftGoal.switchStartDate)) (còn \(daysRemaining) ngày kể từ hôm nay \(SleepFormatting.formatFullDate(referenceDate)))")
 
             if let avgWake = metrics.averageWakeMinutes {
                 let shiftMin = shortestCircularShiftMinutes(from: avgWake, to: shiftGoal.targetWakeMinutes)
                 if shiftMin != 0 {
-                    let direction = shiftMin < 0 ? "sớm hơn" : "muộn hơn"
-                    lines.append("- Độ lệch giờ thức dậy cần dịch chuyển: \(direction) \(SleepFormatting.formatDuration(TimeInterval(abs(shiftMin) * 60), compact: true)) so với trung bình hiện tại")
+                    let phaseType = shiftMin < 0 ? "Đẩy sớm (Phase Advance — cần dịch từ từ ~30-60p/ngày)" : "Lùi muộn (Phase Delay — dễ hơn, ~60-120p/ngày)"
+                    lines.append("- Hướng & biên độ dịch chuyển: \(phaseType), lệch \(SleepFormatting.formatDuration(TimeInterval(abs(shiftMin) * 60), compact: true))")
                 } else {
-                    lines.append("- Độ lệch giờ thức dậy: gần như trùng với giờ hiện tại")
+                    lines.append("- Độ lệch giờ dậy: gần như trùng lịch hiện tại")
                 }
             }
 
             let extraNote = shiftGoal.shiftNote.trimmingCharacters(in: .whitespacesAndNewlines)
             if !extraNote.isEmpty {
-                lines.append("- Bối cảnh đổi lịch: \(extraNote)")
+                lines.append("- Bối cảnh chuyển lịch: \(extraNote)")
             }
 
             lines.append("")
             lines.append("## 4. Yêu cầu cho AI")
-            lines.append("1. **Đánh giá nhanh 3-5 dòng** về tình trạng giấc ngủ & sức khỏe của tôi trong \(days) ngày qua (nợ ngủ, độ đều đặn, dấu hiệu mệt mỏi).")
-            lines.append("2. **Lập bảng lộ trình dịch chuyển giờ ngủ từng ngày** từ hôm nay đến ngày \(SleepFormatting.formatFullDate(shiftGoal.switchStartDate)) (và 2 ngày duy trì sau đó), gồm: Ngày, Giờ lên giường, Giờ dậy, Khung giờ đón ánh sáng mạnh / tránh ánh sáng xanh, Giờ cắt caffeine, và Gợi ý ngủ trưa ngắn (nếu cần).")
-            lines.append("3. **Mẹo chống lệch nhịp & bảo vệ sức khỏe**: nên xử lý thế nào nếu có 1 đêm khó ngủ vào giờ sớm hơn, và dấu hiệu cảnh báo cần chú ý.")
-            lines.append("Trình bày bằng tiếng Việt, ngắn gọn, rõ ràng, dễ làm theo.")
+            lines.append("1. **Đánh giá ngắn gọn (3–5 dòng)** tình trạng hiện tại (TST, hiệu suất SE%, SOL, nợ ngủ, độ lệch nhịp sinh học & Social Jetlag nếu có).")
+            lines.append("2. **Bảng lộ trình dịch chuyển từng ngày** từ hôm nay đến ngày \(SleepFormatting.formatFullDate(shiftGoal.switchStartDate)) (+2 ngày ổn định), gồm các cột: Ngày | Giờ tắt máy lên giường (đã trừ SOL) | Giờ vào giấc dự kiến | Giờ dậy | Khung giờ đón ánh sáng mạnh (sau CBTmin) & tránh ánh sáng xanh | Giờ cắt caffeine | Ngủ trưa chiến lược (nếu cần, ≤25p).")
+            lines.append("3. **Phương án dự phòng & sức khỏe**: xử lý sao nếu 1 đêm bị trằn trọc không ngủ sớm được (theo nguyên tắc CBT-I không nằm ép ngủ), và dấu hiệu sức khỏe cần để ý.")
+            lines.append("Trình bày tiếng Việt súc tích, khoa học, thực tế dễ làm theo.")
 
         case .healthReview:
             lines.append("")
             lines.append("## 3. Yêu cầu phân tích")
-            lines.append("1. Đánh giá chất lượng, thời lượng, nợ ngủ và độ ổn định nhịp sinh học trong \(days) ngày qua.")
-            lines.append("2. Chỉ ra các thói quen hoặc khung giờ bất thường có thể ảnh hưởng đến sức khỏe (tim mạch, tập trung, mệt mỏi ban ngày).")
-            lines.append("3. Đề xuất 3–5 điều chỉnh nhỏ, thực tế nhất mà tôi có thể áp dụng ngay từ tối nay.")
-            lines.append("Trình bày ngắn gọn, trực diện bằng tiếng Việt.")
+            lines.append("1. Đánh giá tổng thể giấc ngủ và sức khỏe qua TST, SE%, SOL, WASO, Sleep Midpoint và Social Jetlag.")
+            lines.append("2. So sánh giữa chỉ số số học và cảm nhận chủ quan khi thức dậy của tôi.")
+            lines.append("3. Đề xuất 3–5 thay đổi nhỏ, có tác động cao nhất và dễ duy trì nhất từ tối nay.")
+            lines.append("Trình bày bằng tiếng Việt điềm tĩnh, khoa học, dễ hiểu.")
+
+        case .cbtiAnalysis:
+            lines.append("")
+            lines.append("## 3. Yêu cầu phân tích CBT-I")
+            lines.append("1. Đánh giá 3 chỉ số cốt lõi: Thời gian vào giấc (SOL), Tỉnh giấc giữa đêm (WASO) và Hiệu suất giấc ngủ (SE% = TST/TIB).")
+            lines.append("2. Nhận diện dấu hiệu nghiêng về khó vào giấc, khó duy trì giấc, hay giờ ngủ không đều.")
+            lines.append("3. Đề xuất giờ dậy cố định (Anchor Wake Time), cửa sổ thời gian nằm trên giường hợp lý (không dưới 5.5 giờ), nguyên tắc kiểm soát kích thích (Stimulus Control) và mẹo giảm lo âu trước khi ngủ.")
+            lines.append("Lưu ý: trả lời mang tính tham khảo giáo dục sức khỏe, ngắn gọn bằng tiếng Việt.")
 
         case .rawLog:
             break

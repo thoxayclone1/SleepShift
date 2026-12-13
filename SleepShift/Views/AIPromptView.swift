@@ -3,6 +3,7 @@ import UIKit
 
 struct AIPromptView: View {
     @EnvironmentObject private var viewModel: SleepViewModel
+    @Environment(\.sleepPalette) private var palette
 
     @State private var selectedRange: Int = 7
     @State private var mode: PromptMode = .shiftSchedule
@@ -66,7 +67,7 @@ struct AIPromptView: View {
     var body: some View {
         NavigationStack {
             ZStack {
-                SleepTheme.backgroundGradient.ignoresSafeArea()
+                palette.backgroundGradient.ignoresSafeArea()
 
                 ScrollView {
                     VStack(spacing: 16) {
@@ -87,6 +88,7 @@ struct AIPromptView: View {
             }
             .navigationTitle("Tạo Prompt gửi AI")
             .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(palette.bgPrimary, for: .navigationBar)
             .onAppear {
                 if !didInitDefaults {
                     didInitDefaults = true
@@ -102,20 +104,20 @@ struct AIPromptView: View {
         HStack(spacing: 12) {
             Image(systemName: "wand.and.stars")
                 .font(.title2)
-                .foregroundStyle(SleepTheme.sleepViolet)
+                .foregroundStyle(palette.sleepSecondary)
                 .frame(width: 44, height: 44)
                 .background(
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(SleepTheme.sleepViolet.opacity(0.16))
+                        .fill(palette.sleepSecondary.opacity(0.16))
                 )
 
             VStack(alignment: .leading, spacing: 3) {
-                Text("1 chạm sao chép cho ChatGPT / Gemini / Claude")
+                Text("Xuất dữ liệu chuẩn khoa học cho mọi AI")
                     .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(SleepTheme.textPrimary)
-                Text("Tự động gom bảng giờ ngủ \(selectedRange) ngày + thống kê nhịp sinh học + mục tiêu lịch mới.")
+                    .foregroundStyle(palette.textPrimary)
+                Text("Tự tổng hợp TIB, SOL, WASO, TST, SE%, Điểm giữa giấc ngủ, CBTmin & Social Jetlag.")
                     .font(.caption)
-                    .foregroundStyle(SleepTheme.textSecondary)
+                    .foregroundStyle(palette.textSecondary)
             }
         }
         .nightCard(cornerRadius: 18, padding: 14)
@@ -125,13 +127,13 @@ struct AIPromptView: View {
         VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
-                    Text("Dữ liệu đưa cho AI")
+                    Text("Khoảng dữ liệu")
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(SleepTheme.textSecondary)
+                        .foregroundStyle(palette.textSecondary)
                     Spacer()
                     Text("\(metrics.totalSessionsCount) giấc • \(metrics.loggedDaysCount)/\(selectedRange) ngày")
                         .font(.caption.monospacedDigit())
-                        .foregroundStyle(SleepTheme.sleepIndigo)
+                        .foregroundStyle(palette.sleepPrimary)
                 }
 
                 Picker("Khoảng ngày", selection: $selectedRange) {
@@ -142,12 +144,12 @@ struct AIPromptView: View {
                 .pickerStyle(.segmented)
             }
 
-            Divider().overlay(SleepTheme.cardStroke)
+            Divider().overlay(palette.cardStroke)
 
             VStack(alignment: .leading, spacing: 8) {
-                Text("Mục đích hỏi AI")
+                Text("Chế độ phân tích AI")
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(SleepTheme.textSecondary)
+                    .foregroundStyle(palette.textSecondary)
 
                 Picker("Chế độ", selection: $mode) {
                     ForEach(PromptMode.allCases) { item in
@@ -158,20 +160,19 @@ struct AIPromptView: View {
 
                 Text(mode.subtitle)
                     .font(.caption)
-                    .foregroundStyle(SleepTheme.textMuted)
+                    .foregroundStyle(palette.textMuted)
             }
         }
         .nightCard()
     }
 
     private var shiftGoalCard: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                Label("Lịch làm việc / Giấc ngủ mới", systemImage: "calendar.badge.clock")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(SleepTheme.textPrimary)
-                Spacer()
-            }
+        let plannedLightsOut = ((SleepFormatting.minutesOfDay(from: targetBedDate) - viewModel.settings.defaultOnsetDelayMinutes) % 1440 + 1440) % 1440
+
+        return VStack(alignment: .leading, spacing: 14) {
+            Label("Lịch làm việc / Giấc ngủ mới", systemImage: "calendar.badge.clock")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(palette.textPrimary)
 
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
@@ -181,13 +182,13 @@ struct AIPromptView: View {
                         } label: {
                             Text(preset.title)
                                 .font(.caption.weight(.medium))
-                                .foregroundStyle(SleepTheme.textSecondary)
+                                .foregroundStyle(palette.textSecondary)
                                 .padding(.horizontal, 11)
                                 .padding(.vertical, 7)
                                 .background(
                                     Capsule()
-                                        .fill(SleepTheme.bgElevated)
-                                        .overlay(Capsule().strokeBorder(SleepTheme.cardStroke, lineWidth: 1))
+                                        .fill(palette.bgElevated)
+                                        .overlay(Capsule().strokeBorder(palette.cardStroke, lineWidth: 1))
                                 )
                         }
                         .buttonStyle(.plain)
@@ -196,8 +197,18 @@ struct AIPromptView: View {
             }
 
             VStack(spacing: 10) {
-                DatePicker("Giờ muốn đi ngủ mới", selection: $targetBedDate, displayedComponents: .hourAndMinute)
+                DatePicker("Giờ cần vào giấc mới", selection: $targetBedDate, displayedComponents: .hourAndMinute)
                     .environment(\.locale, SleepFormatting.vietnameseLocale)
+
+                HStack {
+                    Text("→ Nên lên giường tắt máy lúc:")
+                        .font(.caption)
+                        .foregroundStyle(palette.textMuted)
+                    Spacer()
+                    Text("\(SleepFormatting.formatMinutesOfDay(plannedLightsOut)) (trừ \(viewModel.settings.defaultOnsetDelayMinutes)p SOL)")
+                        .font(.caption.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(palette.sleepPrimary)
+                }
 
                 DatePicker("Giờ cần thức dậy mới", selection: $targetWakeDate, displayedComponents: .hourAndMinute)
                     .environment(\.locale, SleepFormatting.vietnameseLocale)
@@ -212,11 +223,11 @@ struct AIPromptView: View {
 
                 Stepper(value: $targetSleepHours, in: 5.0...10.0, step: 0.5) {
                     HStack {
-                        Text("Thời lượng mục tiêu")
+                        Text("Thời lượng ngủ thực")
                         Spacer()
                         Text(SleepFormatting.formatHours(targetSleepHours, compact: true))
                             .fontWeight(.semibold)
-                            .foregroundStyle(SleepTheme.sleepIndigo)
+                            .foregroundStyle(palette.sleepPrimary)
                     }
                 }
             }
@@ -225,12 +236,12 @@ struct AIPromptView: View {
                 shiftInsightBadge(currentAvgWake: avgWake)
             }
 
-            TextField("Ghi chú bối cảnh (VD: chuyển sang ca sáng, hay uống cà phê...)", text: $shiftNote, axis: .vertical)
+            TextField("Bối cảnh đổi lịch (VD: từ ca đêm sang hành chính, có uống cà phê...)", text: $shiftNote, axis: .vertical)
                 .lineLimit(2...3)
                 .padding(11)
                 .background(
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(SleepTheme.bgElevated)
+                        .fill(palette.bgElevated)
                 )
         }
         .nightCard()
@@ -245,13 +256,14 @@ struct AIPromptView: View {
         let text: String
         let tint: Color
         if abs(delta) < 15 {
-            text = "Giờ dậy mới gần trùng với TB hiện tại (\(SleepFormatting.formatMinutesOfDay(currentAvgWake)))"
-            tint = SleepTheme.healthyGreen
+            text = "Giờ dậy mới gần trùng TB hiện tại (\(SleepFormatting.formatMinutesOfDay(currentAvgWake)))"
+            tint = palette.healthy
         } else {
-            let dir = delta < 0 ? "đẩy sớm" : "lùi muộn"
+            let phase = delta < 0 ? "Đẩy sớm (Phase Advance)" : "Lùi muộn (Phase Delay)"
             let amount = SleepFormatting.formatDuration(TimeInterval(abs(delta) * 60), compact: true)
-            text = "Cần \(dir) \(amount) (từ TB \(SleepFormatting.formatMinutesOfDay(currentAvgWake)) → \(SleepFormatting.formatMinutesOfDay(newWake))) trong \(daysLeft) ngày"
-            tint = abs(delta) >= 180 ? SleepTheme.warningYellow : SleepTheme.sleepIndigo
+            let pacePerDay = max(15, Int((Double(abs(delta)) / Double(daysLeft)).rounded()))
+            text = "\(phase) \(amount) trong \(daysLeft) ngày (~\(pacePerDay)p/ngày • từ \(SleepFormatting.formatMinutesOfDay(currentAvgWake)) → \(SleepFormatting.formatMinutesOfDay(newWake)))"
+            tint = (delta < 0 && pacePerDay > 60) ? palette.warning : palette.sleepPrimary
         }
 
         return HStack(spacing: 8) {
@@ -259,7 +271,7 @@ struct AIPromptView: View {
                 .foregroundStyle(tint)
             Text(text)
                 .font(.caption.weight(.medium))
-                .foregroundStyle(SleepTheme.textPrimary)
+                .foregroundStyle(palette.textPrimary)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(11)
@@ -288,8 +300,12 @@ struct AIPromptView: View {
                 .padding(.vertical, 15)
                 .background(
                     RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .fill(didCopy ? LinearGradient(colors: [SleepTheme.healthyGreen, SleepTheme.healthyGreen], startPoint: .leading, endPoint: .trailing) : SleepTheme.sleepGradient)
-                        .shadow(color: SleepTheme.sleepIndigo.opacity(0.35), radius: 12, y: 5)
+                        .fill(
+                            didCopy
+                                ? LinearGradient(colors: [palette.healthy, palette.healthy], startPoint: .leading, endPoint: .trailing)
+                                : palette.sleepGradient
+                        )
+                        .shadow(color: palette.sleepPrimary.opacity(0.35), radius: 12, y: 5)
                 )
             }
             .buttonStyle(.plain)
@@ -297,14 +313,14 @@ struct AIPromptView: View {
             ShareLink(item: generatedPrompt) {
                 Image(systemName: "square.and.arrow.up")
                     .font(.headline.weight(.semibold))
-                    .foregroundStyle(SleepTheme.textPrimary)
+                    .foregroundStyle(palette.textPrimary)
                     .frame(width: 52, height: 52)
                     .background(
                         RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .fill(SleepTheme.bgElevated)
+                            .fill(palette.bgElevated)
                             .overlay(
                                 RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                    .strokeBorder(SleepTheme.cardStroke, lineWidth: 1)
+                                    .strokeBorder(palette.cardStroke, lineWidth: 1)
                             )
                     )
             }
@@ -321,14 +337,14 @@ struct AIPromptView: View {
                 HStack {
                     Label("Xem trước nội dung Prompt", systemImage: "doc.plaintext")
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(SleepTheme.textPrimary)
+                        .foregroundStyle(palette.textPrimary)
                     Spacer()
                     Text("\(generatedPrompt.count) ký tự")
                         .font(.caption2.monospacedDigit())
-                        .foregroundStyle(SleepTheme.textMuted)
+                        .foregroundStyle(palette.textMuted)
                     Image(systemName: showFullPreview ? "chevron.up" : "chevron.down")
                         .font(.caption.bold())
-                        .foregroundStyle(SleepTheme.textMuted)
+                        .foregroundStyle(palette.textMuted)
                 }
             }
             .buttonStyle(.plain)
@@ -336,13 +352,13 @@ struct AIPromptView: View {
             if showFullPreview {
                 Text(generatedPrompt)
                     .font(.system(.caption, design: .monospaced))
-                    .foregroundStyle(SleepTheme.textSecondary)
+                    .foregroundStyle(palette.textSecondary)
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(12)
                     .background(
                         RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .fill(SleepTheme.bgPrimary)
+                            .fill(palette.bgPrimary)
                     )
             }
         }
@@ -359,7 +375,7 @@ struct AIPromptView: View {
     private func copyPrompt() {
         UIPasteboard.general.string = generatedPrompt
         Haptics.success()
-        viewModel.showToast("Đã copy Prompt • Dán vào ChatGPT / Gemini ngay!")
+        viewModel.showToast("Đã copy Prompt • Dán vào ChatGPT / Gemini / Claude!")
         withAnimation {
             didCopy = true
         }

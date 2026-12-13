@@ -3,8 +3,10 @@ import SwiftUI
 
 struct StatsHistoryView: View {
     @EnvironmentObject private var viewModel: SleepViewModel
+    @Environment(\.sleepPalette) private var palette
     @State private var selectedRange: Int = 7
     @State private var showAddSheet = false
+    @State private var showCycleSheet = false
     @State private var editingSession: SleepSession?
 
     private let ranges = [7, 14, 30]
@@ -32,7 +34,7 @@ struct StatsHistoryView: View {
         }
         return grouped
             .map { day, items in
-                let sorted = items.sorted { $0.startTime > $1.startTime }
+                let sorted = items.sorted { $0.inBedTime > $1.inBedTime }
                 let total = sorted.reduce(0.0) { $0 + $1.durationHours }
                 return (day: day, sessions: sorted, totalHours: total)
             }
@@ -59,14 +61,16 @@ struct StatsHistoryView: View {
     var body: some View {
         NavigationStack {
             ZStack {
-                SleepTheme.backgroundGradient.ignoresSafeArea()
+                palette.backgroundGradient.ignoresSafeArea()
 
                 ScrollView {
                     VStack(spacing: 16) {
                         rangePicker
+                        antiOrthosomniaNote
                         metricsGrid
                         durationChartCard
                         sleepWindowChartCard
+                        circadianCard
                         historySection
                     }
                     .padding(.horizontal, 16)
@@ -76,6 +80,7 @@ struct StatsHistoryView: View {
             }
             .navigationTitle("Thống kê & Lịch sử")
             .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(palette.bgPrimary, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
@@ -83,19 +88,24 @@ struct StatsHistoryView: View {
                     } label: {
                         Image(systemName: "plus.circle.fill")
                             .font(.title3)
-                            .foregroundStyle(SleepTheme.sleepIndigo)
+                            .foregroundStyle(palette.sleepPrimary)
                     }
                 }
             }
             .sheet(isPresented: $showAddSheet) {
                 SessionEditorSheet(
                     session: nil,
+                    defaultSOL: viewModel.settings.defaultOnsetDelayMinutes,
                     onSave: { viewModel.saveSession($0) }
                 )
+            }
+            .sheet(isPresented: $showCycleSheet) {
+                SleepCycleSheet()
             }
             .sheet(item: $editingSession) { session in
                 SessionEditorSheet(
                     session: session,
+                    defaultSOL: viewModel.settings.defaultOnsetDelayMinutes,
                     onSave: { viewModel.saveSession($0) },
                     onDelete: { viewModel.deleteSession($0) }
                 )
@@ -112,93 +122,124 @@ struct StatsHistoryView: View {
         .pickerStyle(.segmented)
     }
 
+    private var antiOrthosomniaNote: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "leaf.fill")
+                .font(.caption)
+                .foregroundStyle(palette.healthy)
+            Text("Xem xu hướng \(selectedRange) ngày thay vì lo lắng về 1 đêm riêng lẻ — giấc ngủ tự nhiên luôn dao động nhẹ.")
+                .font(.caption2)
+                .foregroundStyle(palette.textSecondary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(palette.bgSecondary)
+                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(palette.cardStroke, lineWidth: 1))
+        )
+    }
+
     private var metricsGrid: some View {
         let columns = [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)]
         return LazyVGrid(columns: columns, spacing: 10) {
             metricBox(
-                title: "Ngủ TB / ngày",
+                title: "Ngủ thực TB (TST)",
                 value: metrics.loggedDaysCount > 0 ? SleepFormatting.formatHours(metrics.averageDailyHours, compact: true) : "--",
-                detail: "Mục tiêu \(SleepFormatting.formatHours(viewModel.settings.targetSleepHours, compact: true))",
+                detail: "Trên giường \(metrics.loggedDaysCount > 0 ? SleepFormatting.formatHours(metrics.averageTimeInBedHours, compact: true) : "--")",
                 icon: "clock.fill",
-                color: metrics.averageDailyHours >= viewModel.settings.targetSleepHours - 0.3
-                    ? SleepTheme.healthyGreen
-                    : SleepTheme.warningYellow
+                color: metrics.averageDailyHours >= viewModel.settings.targetSleepHours - 0.35
+                    ? palette.healthy
+                    : palette.warning
             )
 
             metricBox(
-                title: "Giờ ngủ → dậy TB",
+                title: "Hiệu suất ngủ (SE)",
+                value: metrics.averageSleepEfficiency.map { "\(Int($0.rounded()))%" } ?? "--",
+                detail: {
+                    let sol = metrics.averageOnsetLatencyMinutes.map { "SOL \($0)p" } ?? "Chuẩn ≥ 85%"
+                    let waso = (metrics.averageWASOMinutes ?? 0) > 0 ? " • WASO \(metrics.averageWASOMinutes ?? 0)p" : ""
+                    return sol + waso
+                }(),
+                icon: "gauge.with.dots.needle.67percent",
+                color: (metrics.averageSleepEfficiency ?? 90) >= 85 ? palette.healthy : palette.warning
+            )
+
+            metricBox(
+                title: "Vào giấc → Dậy TB",
                 value: {
-                    if let bed = metrics.averageBedtimeMinutes, let wake = metrics.averageWakeMinutes {
-                        return "\(SleepFormatting.formatMinutesOfDay(bed)) → \(SleepFormatting.formatMinutesOfDay(wake))"
+                    if let onset = metrics.averageSleepOnsetMinutes, let wake = metrics.averageWakeMinutes {
+                        return "\(SleepFormatting.formatMinutesOfDay(onset)) → \(SleepFormatting.formatMinutesOfDay(wake))"
                     }
                     return "--"
                 }(),
-                detail: "\(metrics.loggedDaysCount)/\(selectedRange) ngày có ghi",
+                detail: metrics.averageInBedMinutes.map { "Lên giường TB \(SleepFormatting.formatMinutesOfDay($0))" } ?? "\(metrics.loggedDaysCount)/\(selectedRange) ngày ghi",
                 icon: "moon.stars.fill",
-                color: SleepTheme.sleepIndigo
+                color: palette.sleepPrimary
             )
 
             metricBox(
-                title: "Độ ổn định giờ ngủ",
+                title: "Độ ổn định nhịp",
                 value: metrics.bedtimeDeviationMinutes.map { "±\($0)p" } ?? "--",
-                detail: consistencyNote(metrics.bedtimeDeviationMinutes),
+                detail: metrics.wakeDeviationMinutes.map { "Giờ dậy ±\($0)p • \(consistencyNote(metrics.bedtimeDeviationMinutes))" } ?? "Cần ≥ 2 ngày",
                 icon: "waveform.path.ecg",
                 color: consistencyColor(metrics.bedtimeDeviationMinutes)
             )
 
-            let debt = metrics.totalSleepDebtHours
             metricBox(
-                title: "Nợ ngủ tích lũy",
-                value: {
-                    guard metrics.loggedDaysCount > 0 else { return "--" }
-                    if debt > 0.25 { return "Thiếu \(SleepFormatting.formatHours(debt, compact: true))" }
-                    if debt < -0.25 { return "Dư \(SleepFormatting.formatHours(abs(debt), compact: true))" }
-                    return "Cân bằng"
-                }(),
-                detail: metrics.tiredCount > 0 ? "\(metrics.tiredCount) lần đánh dấu mệt" : "Theo mục tiêu ngày",
-                icon: "battery.75percent",
-                color: debt > 2.5 ? SleepTheme.alertRose : (debt > 0.5 ? SleepTheme.warningYellow : SleepTheme.healthyGreen)
+                title: "Điểm giữa (MS)",
+                value: metrics.averageSleepMidpointMinutes.map { SleepFormatting.formatMinutesOfDay($0) } ?? "--",
+                detail: metrics.estimatedCBTMinMinutes.map { "CBTmin ước tính ~\(SleepFormatting.formatMinutesOfDay($0))" } ?? "Mốc đồng hồ sinh học",
+                icon: "dial.medium.fill",
+                color: palette.napAccent
+            )
+
+            metricBox(
+                title: "Social Jetlag",
+                value: metrics.socialJetlagMinutes.map { SleepFormatting.formatDuration(TimeInterval($0 * 60), compact: true) } ?? "--",
+                detail: socialJetlagNote(metrics.socialJetlagMinutes),
+                icon: "calendar.badge.clock",
+                color: socialJetlagColor(metrics.socialJetlagMinutes)
             )
         }
     }
 
     private func metricBox(title: String, value: String, detail: String, icon: String, color: Color) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 5) {
                 Image(systemName: icon)
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(color)
                 Text(title)
                     .font(.caption.weight(.medium))
-                    .foregroundStyle(SleepTheme.textSecondary)
+                    .foregroundStyle(palette.textSecondary)
                     .lineLimit(1)
             }
             Text(value)
                 .font(.headline.bold().monospacedDigit())
-                .foregroundStyle(SleepTheme.textPrimary)
+                .foregroundStyle(palette.textPrimary)
                 .lineLimit(1)
                 .minimumScaleFactor(0.75)
             Text(detail)
                 .font(.caption2)
-                .foregroundStyle(SleepTheme.textMuted)
+                .foregroundStyle(palette.textMuted)
                 .lineLimit(1)
+                .minimumScaleFactor(0.85)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .nightCard(cornerRadius: 16, padding: 13)
+        .nightCard(cornerRadius: 16, padding: 12)
     }
 
     private var durationChartCard: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Thời lượng ngủ mỗi ngày")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(SleepTheme.textPrimary)
-                    Text("Đường nét đứt là mục tiêu \(SleepFormatting.formatHours(viewModel.settings.targetSleepHours, compact: true))")
-                        .font(.caption2)
-                        .foregroundStyle(SleepTheme.textMuted)
-                }
-                Spacer()
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Thời lượng ngủ thực (TST) mỗi ngày")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(palette.textPrimary)
+                Text("Đã trừ thời gian vào giấc (SOL) & tỉnh đêm • Nét đứt là mục tiêu \(SleepFormatting.formatHours(viewModel.settings.targetSleepHours, compact: true))")
+                    .font(.caption2)
+                    .foregroundStyle(palette.textMuted)
             }
 
             if dailyPoints.allSatisfy({ $0.totalHours == 0 }) {
@@ -215,7 +256,7 @@ struct StatsHistoryView: View {
                     }
 
                     RuleMark(y: .value("Mục tiêu", viewModel.settings.targetSleepHours))
-                        .foregroundStyle(SleepTheme.textSecondary.opacity(0.6))
+                        .foregroundStyle(palette.textSecondary.opacity(0.6))
                         .lineStyle(StrokeStyle(lineWidth: 1.2, dash: [4, 4]))
                 }
                 .chartXAxis {
@@ -224,7 +265,7 @@ struct StatsHistoryView: View {
                             if let date = value.as(Date.self) {
                                 Text(selectedRange == 7 ? SleepFormatting.formatWeekdayShort(date) : SleepFormatting.formatShortDay(date))
                                     .font(.caption2)
-                                    .foregroundStyle(SleepTheme.textSecondary)
+                                    .foregroundStyle(palette.textSecondary)
                             }
                         }
                     }
@@ -232,12 +273,12 @@ struct StatsHistoryView: View {
                 .chartYAxis {
                     AxisMarks(position: .leading, values: .stride(by: 2.0)) { value in
                         AxisGridLine(stroke: StrokeStyle(lineWidth: 0.6))
-                            .foregroundStyle(SleepTheme.cardStroke)
+                            .foregroundStyle(palette.cardStroke)
                         AxisValueLabel {
                             if let h = value.as(Double.self) {
                                 Text("\(Int(h))g")
                                     .font(.caption2)
-                                    .foregroundStyle(SleepTheme.textMuted)
+                                    .foregroundStyle(palette.textMuted)
                             }
                         }
                     }
@@ -252,17 +293,17 @@ struct StatsHistoryView: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Khung giờ đi ngủ → thức dậy")
+                    Text("Khung giờ vào giấc → thức dậy")
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(SleepTheme.textPrimary)
-                    Text("Dễ nhìn độ lệch nhịp sinh học qua từng ngày")
+                        .foregroundStyle(palette.textPrimary)
+                    Text("Quan sát độ dịch pha nhịp sinh học qua từng ngày")
                         .font(.caption2)
-                        .foregroundStyle(SleepTheme.textMuted)
+                        .foregroundStyle(palette.textMuted)
                 }
                 Spacer()
                 HStack(spacing: 8) {
-                    legendDot(color: SleepTheme.sleepIndigo, text: "Chính")
-                    legendDot(color: SleepTheme.napCyan, text: "Phụ")
+                    legendDot(color: palette.sleepPrimary, text: "Chính")
+                    legendDot(color: palette.napAccent, text: "Phụ")
                 }
             }
 
@@ -272,11 +313,15 @@ struct StatsHistoryView: View {
                 Chart(windowSegments) { seg in
                     BarMark(
                         x: .value("Ngày", seg.day, unit: .day),
-                        yStart: .value("Đi ngủ", seg.startOffsetHours),
+                        yStart: .value("Vào giấc", seg.startOffsetHours),
                         yEnd: .value("Thức dậy", seg.endOffsetHours),
                         width: .ratio(0.56)
                     )
-                    .foregroundStyle(seg.kind == .main ? SleepTheme.sleepGradient : LinearGradient(colors: [SleepTheme.napCyan, SleepTheme.napCyan.opacity(0.7)], startPoint: .top, endPoint: .bottom))
+                    .foregroundStyle(
+                        seg.kind == .main
+                            ? palette.sleepGradient
+                            : LinearGradient(colors: [palette.napAccent, palette.napAccent.opacity(0.7)], startPoint: .top, endPoint: .bottom)
+                    )
                     .cornerRadius(6)
                 }
                 .chartYScale(domain: sleepWindowYDomain)
@@ -286,7 +331,7 @@ struct StatsHistoryView: View {
                             if let date = value.as(Date.self) {
                                 Text(selectedRange == 7 ? SleepFormatting.formatWeekdayShort(date) : SleepFormatting.formatShortDay(date))
                                     .font(.caption2)
-                                    .foregroundStyle(SleepTheme.textSecondary)
+                                    .foregroundStyle(palette.textSecondary)
                             }
                         }
                     }
@@ -294,12 +339,12 @@ struct StatsHistoryView: View {
                 .chartYAxis {
                     AxisMarks(position: .leading, values: .stride(by: 3.0)) { value in
                         AxisGridLine(stroke: StrokeStyle(lineWidth: 0.6))
-                            .foregroundStyle(SleepTheme.cardStroke)
+                            .foregroundStyle(palette.cardStroke)
                         AxisValueLabel {
                             if let h = value.as(Double.self) {
                                 Text(formatHourOffset(h))
                                     .font(.caption2.monospacedDigit())
-                                    .foregroundStyle(SleepTheme.textMuted)
+                                    .foregroundStyle(palette.textMuted)
                             }
                         }
                     }
@@ -310,12 +355,42 @@ struct StatsHistoryView: View {
         .nightCard()
     }
 
+    private var circadianCard: some View {
+        let anchors = SleepAnalytics.biologicalAnchors(from: metrics, settings: viewModel.settings)
+        return Button {
+            showCycleSheet = true
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "sun.max.fill")
+                    .font(.title3)
+                    .foregroundStyle(palette.wakePrimary)
+                    .frame(width: 40, height: 40)
+                    .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(palette.wakePrimary.opacity(0.15)))
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Mốc ánh sáng & Caffeine theo nhịp hiện tại")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(palette.textPrimary)
+                    Text("Ngừng caffeine: \(SleepFormatting.formatMinutesOfDay(anchors.caffeineCutoffMinutes)) • Tắt đèn: \(SleepFormatting.formatMinutesOfDay(anchors.lightsOutMinutes))")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(palette.textSecondary)
+                }
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.caption.bold())
+                    .foregroundStyle(palette.textMuted)
+            }
+            .nightCard(cornerRadius: 18, padding: 13)
+        }
+        .buttonStyle(.plain)
+    }
+
     private var historySection: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Text("Toàn bộ nhật ký (\(viewModel.completedSessions.count))")
                     .font(.headline)
-                    .foregroundStyle(SleepTheme.textPrimary)
+                    .foregroundStyle(palette.textPrimary)
                 Spacer()
             }
 
@@ -328,11 +403,11 @@ struct StatsHistoryView: View {
                         HStack {
                             Text(SleepFormatting.formatDayHeader(group.day))
                                 .font(.caption.weight(.semibold))
-                                .foregroundStyle(SleepTheme.textSecondary)
+                                .foregroundStyle(palette.textSecondary)
                             Spacer()
-                            Text("Tổng: \(SleepFormatting.formatHours(group.totalHours, compact: true))")
+                            Text("Ngủ thực: \(SleepFormatting.formatHours(group.totalHours, compact: true))")
                                 .font(.caption.weight(.semibold).monospacedDigit())
-                                .foregroundStyle(SleepTheme.sleepIndigo)
+                                .foregroundStyle(palette.sleepPrimary)
                         }
                         .padding(.horizontal, 4)
 
@@ -350,7 +425,7 @@ struct StatsHistoryView: View {
     private func emptyChartPlaceholder(_ text: String) -> some View {
         Text(text)
             .font(.caption)
-            .foregroundStyle(SleepTheme.textMuted)
+            .foregroundStyle(palette.textMuted)
             .multilineTextAlignment(.center)
             .frame(maxWidth: .infinity)
             .padding(.vertical, 32)
@@ -361,29 +436,43 @@ struct StatsHistoryView: View {
             Circle().fill(color).frame(width: 7, height: 7)
             Text(text)
                 .font(.caption2)
-                .foregroundStyle(SleepTheme.textMuted)
+                .foregroundStyle(palette.textMuted)
         }
     }
 
     private func barColor(for hours: Double) -> Color {
-        if hours == 0 { return SleepTheme.bgElevated }
-        if hours >= viewModel.settings.targetSleepHours - 0.5 { return SleepTheme.healthyGreen }
-        if hours >= 5.5 { return SleepTheme.warningYellow }
-        return SleepTheme.alertRose
+        if hours == 0 { return palette.bgElevated }
+        if hours >= viewModel.settings.targetSleepHours - 0.5 { return palette.healthy }
+        if hours >= 5.5 { return palette.warning }
+        return palette.gentleAlert
     }
 
     private func consistencyNote(_ dev: Int?) -> String {
         guard let dev else { return "Cần ≥ 2 ngày" }
-        if dev <= 30 { return "Rất đều đặn" }
-        if dev <= 60 { return "Khá ổn định" }
-        return "Lệch nhịp nhiều"
+        if dev <= 30 { return "Rất đều" }
+        if dev <= 60 { return "Khá ổn" }
+        return "Lệch nhiều"
     }
 
     private func consistencyColor(_ dev: Int?) -> Color {
-        guard let dev else { return SleepTheme.textMuted }
-        if dev <= 30 { return SleepTheme.healthyGreen }
-        if dev <= 60 { return SleepTheme.warningYellow }
-        return SleepTheme.alertRose
+        guard let dev else { return palette.textMuted }
+        if dev <= 30 { return palette.healthy }
+        if dev <= 60 { return palette.warning }
+        return palette.gentleAlert
+    }
+
+    private func socialJetlagNote(_ sjl: Int?) -> String {
+        guard let sjl else { return "Cần cả ngày thường & T7/CN" }
+        if sjl < 60 { return "Lý tưởng (< 1g)" }
+        if sjl < 120 { return "Lệch nhẹ (1–2g)" }
+        return "Lệch cao (> 2g)"
+    }
+
+    private func socialJetlagColor(_ sjl: Int?) -> Color {
+        guard let sjl else { return palette.textMuted }
+        if sjl < 60 { return palette.healthy }
+        if sjl < 120 { return palette.warning }
+        return palette.gentleAlert
     }
 
     private func formatHourOffset(_ hours: Double) -> String {

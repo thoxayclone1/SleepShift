@@ -42,11 +42,16 @@ struct CSVBackupDocument: FileDocument {
 
 struct SettingsView: View {
     @EnvironmentObject private var viewModel: SleepViewModel
+    @Environment(\.sleepPalette) private var palette
 
     @State private var targetHours: Double = 7.5
+    @State private var defaultSOL: Int = 20
+    @State private var napSOL: Int = 10
     @State private var defaultBedDate: Date = SleepFormatting.dateFromMinutesOfDay(23 * 60)
     @State private var defaultWakeDate: Date = SleepFormatting.dateFromMinutesOfDay(6 * 60 + 30)
     @State private var autoClassifyNap: Bool = true
+    @State private var nightShieldDefault: Bool = false
+    @State private var paletteStyle: NightPaletteStyle = .midnightIndigo
     @State private var reminderEnabled: Bool = false
     @State private var reminderHours: Double = 10.0
     @State private var healthContext: String = ""
@@ -66,11 +71,12 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             ZStack {
-                SleepTheme.backgroundGradient.ignoresSafeArea()
+                palette.backgroundGradient.ignoresSafeArea()
 
                 ScrollView {
                     VStack(spacing: 16) {
-                        sleepGoalCard
+                        onsetAndGoalsCard
+                        nightErgonomicsCard
                         healthProfileCard
                         reminderCard
                         widgetAndShortcutsCard
@@ -84,6 +90,7 @@ struct SettingsView: View {
             }
             .navigationTitle("Cài đặt")
             .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(palette.bgPrimary, for: .navigationBar)
             .onAppear {
                 if !loaded {
                     loaded = true
@@ -110,51 +117,155 @@ struct SettingsView: View {
         }
     }
 
-    private var sleepGoalCard: some View {
+    private var onsetAndGoalsCard: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Label("Mục tiêu giấc ngủ", systemImage: "target")
+            Label("Thời gian vào giấc (SOL) & Mục tiêu", systemImage: "hourglass")
                 .font(.subheadline.weight(.semibold))
-                .foregroundStyle(SleepTheme.textPrimary)
+                .foregroundStyle(palette.textPrimary)
+
+            Stepper(value: $defaultSOL, in: 0...60, step: 5) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Vào giấc mặc định (giấc chính)")
+                            .font(.subheadline)
+                        Text("Tự cộng khi bấm Đi ngủ & tắt điện thoại")
+                            .font(.caption2)
+                            .foregroundStyle(palette.textMuted)
+                    }
+                    Spacer()
+                    Text("+\(defaultSOL)p")
+                        .fontWeight(.bold)
+                        .monospacedDigit()
+                        .foregroundStyle(palette.sleepPrimary)
+                }
+            }
+            .onChange(of: defaultSOL) { _, newValue in
+                viewModel.updateSettings { $0.defaultOnsetDelayMinutes = newValue }
+            }
+
+            Stepper(value: $napSOL, in: 0...30, step: 5) {
+                HStack {
+                    Text("Vào giấc khi ngủ trưa / phụ")
+                        .font(.subheadline)
+                    Spacer()
+                    Text("+\(napSOL)p")
+                        .fontWeight(.semibold)
+                        .monospacedDigit()
+                        .foregroundStyle(palette.napAccent)
+                }
+            }
+            .onChange(of: napSOL) { _, newValue in
+                viewModel.updateSettings { $0.napOnsetDelayMinutes = newValue }
+            }
+
+            Divider().overlay(palette.cardStroke)
 
             Stepper(value: $targetHours, in: 5.0...10.0, step: 0.5) {
                 HStack {
-                    Text("Ngủ đủ mỗi ngày")
+                    Text("Ngủ thực mục tiêu / ngày")
+                        .font(.subheadline)
                     Spacer()
                     Text(SleepFormatting.formatHours(targetHours, compact: true))
                         .fontWeight(.semibold)
-                        .foregroundStyle(SleepTheme.sleepIndigo)
+                        .foregroundStyle(palette.sleepPrimary)
                 }
             }
             .onChange(of: targetHours) { _, newValue in
                 viewModel.updateSettings { $0.targetSleepHours = newValue }
             }
 
-            DatePicker("Giờ đi ngủ mặc định", selection: $defaultBedDate, displayedComponents: .hourAndMinute)
+            DatePicker("Giờ vào giấc mục tiêu", selection: $defaultBedDate, displayedComponents: .hourAndMinute)
                 .environment(\.locale, SleepFormatting.vietnameseLocale)
                 .onChange(of: defaultBedDate) { _, newValue in
                     viewModel.updateSettings { $0.targetBedtimeMinutes = SleepFormatting.minutesOfDay(from: newValue) }
                 }
 
-            DatePicker("Giờ thức dậy mặc định", selection: $defaultWakeDate, displayedComponents: .hourAndMinute)
+            DatePicker("Giờ thức dậy mục tiêu", selection: $defaultWakeDate, displayedComponents: .hourAndMinute)
                 .environment(\.locale, SleepFormatting.vietnameseLocale)
                 .onChange(of: defaultWakeDate) { _, newValue in
                     viewModel.updateSettings { $0.targetWakeMinutes = SleepFormatting.minutesOfDay(from: newValue) }
                 }
 
-            Divider().overlay(SleepTheme.cardStroke)
+            Divider().overlay(palette.cardStroke)
 
             Toggle(isOn: $autoClassifyNap) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Tự nhận diện giấc ngủ trưa / phụ")
                         .font(.subheadline)
-                    Text("Tự đánh dấu Ngủ phụ nếu ngủ ban ngày dưới 3 tiếng")
+                    Text("Tự gắn nhãn Ngủ phụ nếu ngủ ban ngày dưới 3 tiếng")
                         .font(.caption)
-                        .foregroundStyle(SleepTheme.textMuted)
+                        .foregroundStyle(palette.textMuted)
                 }
             }
-            .tint(SleepTheme.sleepIndigo)
+            .tint(palette.sleepPrimary)
             .onChange(of: autoClassifyNap) { _, newValue in
                 viewModel.updateSettings { $0.autoClassifyNap = newValue }
+            }
+        }
+        .nightCard()
+    }
+
+    private var nightErgonomicsCard: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Label("Bảo vệ mắt & Tâm lý ban đêm", systemImage: "moon.circle.fill")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(palette.textPrimary)
+
+            VStack(spacing: 8) {
+                ForEach(NightPaletteStyle.allCases) { style in
+                    let isSelected = paletteStyle == style
+                    Button {
+                        paletteStyle = style
+                        viewModel.updateSettings { $0.paletteStyle = style }
+                        Haptics.impact(.light)
+                    } label: {
+                        HStack(spacing: 12) {
+                            Circle()
+                                .fill(AppPalette.forStyle(style).sleepGradient)
+                                .frame(width: 24, height: 24)
+                                .overlay(
+                                    Circle().strokeBorder(Color.white.opacity(0.25), lineWidth: 1)
+                                )
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(style.title)
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(palette.textPrimary)
+                                Text(style.subtitle)
+                                    .font(.caption2)
+                                    .foregroundStyle(palette.textMuted)
+                            }
+                            Spacer()
+                            if isSelected {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .foregroundStyle(palette.sleepPrimary)
+                            }
+                        }
+                        .padding(11)
+                        .background(
+                            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                                .fill(isSelected ? palette.sleepPrimary.opacity(0.14) : palette.bgElevated)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 13, style: .continuous)
+                                        .strokeBorder(isSelected ? palette.sleepPrimary : palette.cardStroke, lineWidth: 1)
+                                )
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            Toggle(isOn: $nightShieldDefault) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Tự bật màn hình đen ẩn giờ khi ngủ")
+                        .font(.subheadline)
+                    Text("Nguyên tắc CBT-I: tránh nhìn đồng hồ giữa đêm gây lo âu khó ngủ lại")
+                        .font(.caption)
+                        .foregroundStyle(palette.textMuted)
+                }
+            }
+            .tint(palette.sleepPrimary)
+            .onChange(of: nightShieldDefault) { _, newValue in
+                viewModel.updateSettings { $0.clockFreeNightShieldDefault = newValue }
             }
         }
         .nightCard()
@@ -164,14 +275,14 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 10) {
             Label("Hồ sơ đính kèm Prompt AI", systemImage: "person.text.rectangle")
                 .font(.subheadline.weight(.semibold))
-                .foregroundStyle(SleepTheme.textPrimary)
+                .foregroundStyle(palette.textPrimary)
 
-            Text("Thông tin này sẽ tự động thêm vào Prompt mỗi lần bạn bấm Copy (không bắt buộc).")
+            Text("Tự động thêm vào Prompt mỗi lần bấm Copy (không bắt buộc).")
                 .font(.caption)
-                .foregroundStyle(SleepTheme.textMuted)
+                .foregroundStyle(palette.textMuted)
 
             TextField(
-                "VD: Nam 28 tuổi, hay xoay ca làm, thỉnh thoảng uống cà phê buổi sáng...",
+                "VD: Nam 28 tuổi, hay xoay ca làm, hay uống cà phê sáng...",
                 text: $healthContext,
                 axis: .vertical
             )
@@ -179,7 +290,7 @@ struct SettingsView: View {
             .padding(12)
             .background(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(SleepTheme.bgElevated)
+                    .fill(palette.bgElevated)
             )
             .onChange(of: healthContext) { _, newValue in
                 viewModel.updateSettings { $0.userHealthContext = newValue }
@@ -192,18 +303,18 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 12) {
             Label("Nhắc nhở chống quên", systemImage: "bell.badge.fill")
                 .font(.subheadline.weight(.semibold))
-                .foregroundStyle(SleepTheme.textPrimary)
+                .foregroundStyle(palette.textPrimary)
 
             Toggle(isOn: $reminderEnabled) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Nhắc nếu quên bấm Đã dậy")
                         .font(.subheadline)
-                    Text("Gửi thông báo sau khi đang ngủ quá ngưỡng giờ chọn")
+                    Text("Gửi thông báo nhẹ nếu phiên ngủ chạy quá ngưỡng chọn")
                         .font(.caption)
-                        .foregroundStyle(SleepTheme.textMuted)
+                        .foregroundStyle(palette.textMuted)
                 }
             }
-            .tint(SleepTheme.sleepIndigo)
+            .tint(palette.sleepPrimary)
             .onChange(of: reminderEnabled) { _, newValue in
                 if newValue {
                     Task {
@@ -227,11 +338,11 @@ struct SettingsView: View {
             if reminderEnabled {
                 Stepper(value: $reminderHours, in: 6.0...14.0, step: 0.5) {
                     HStack {
-                        Text("Nhắc sau khi ngủ")
+                        Text("Nhắc sau khi vào giấc")
                         Spacer()
                         Text(SleepFormatting.formatHours(reminderHours, compact: true))
                             .fontWeight(.semibold)
-                            .foregroundStyle(SleepTheme.wakeAmber)
+                            .foregroundStyle(palette.wakePrimary)
                     }
                 }
                 .onChange(of: reminderHours) { _, newValue in
@@ -247,25 +358,25 @@ struct SettingsView: View {
             HStack {
                 Label("Widget 1 chạm & Tự động hóa", systemImage: "rectangle.grid.2x2.fill")
                     .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(SleepTheme.textPrimary)
+                    .foregroundStyle(palette.textPrimary)
                 Spacer()
                 HStack(spacing: 5) {
                     Circle()
-                        .fill(viewModel.isUsingAppGroup ? SleepTheme.healthyGreen : SleepTheme.warningYellow)
+                        .fill(viewModel.isUsingAppGroup ? palette.healthy : palette.warning)
                         .frame(width: 8, height: 8)
                     Text(viewModel.isUsingAppGroup ? "App Group OK" : "Local Mode")
                         .font(.caption2.weight(.semibold))
-                        .foregroundStyle(viewModel.isUsingAppGroup ? SleepTheme.healthyGreen : SleepTheme.warningYellow)
+                        .foregroundStyle(viewModel.isUsingAppGroup ? palette.healthy : palette.warning)
                 }
                 .padding(.horizontal, 8)
                 .padding(.vertical, 4)
-                .background(Capsule().fill(SleepTheme.bgElevated))
+                .background(Capsule().fill(palette.bgElevated))
             }
 
             VStack(alignment: .leading, spacing: 8) {
-                tipRow(number: "1", text: "Nhấn giữ màn hình chính hoặc màn hình khóa → dấu + → tìm \"Nhịp Ngủ\" để thêm Widget bấm 1 chạm Đi ngủ / Đã dậy.")
+                tipRow(number: "1", text: "Nhấn giữ màn hình chính hoặc màn hình khóa → dấu + → tìm \"Nhịp Ngủ\" để thêm Widget bấm 1 chạm (tự áp dụng thời gian vào giấc mặc định +\(defaultSOL)p).")
                 tipRow(number: "2", text: "Nếu mới cài bằng TrollStore mà chưa thấy Widget, mở TrollStore → Settings → bấm \"Reload Icon Cache\".")
-                tipRow(number: "3", text: "Mẹo chống quên: mở app Phím tắt (Shortcuts) → Tự động hóa → chọn \"Khi dừng báo thức\" → chạy tác vụ \"Đã thức dậy\" của Nhịp Ngủ.")
+                tipRow(number: "3", text: "Mẹo chống quên tuyệt đối: mở app Phím tắt (Shortcuts) → Tự động hóa → \"Khi dừng báo thức\" → chạy tác vụ \"Đã thức dậy\" của Nhịp Ngủ.")
             }
         }
         .nightCard()
@@ -275,11 +386,11 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 12) {
             Label("Sao lưu & Khôi phục", systemImage: "externaldrive.fill")
                 .font(.subheadline.weight(.semibold))
-                .foregroundStyle(SleepTheme.textPrimary)
+                .foregroundStyle(palette.textPrimary)
 
-            Text("Nên xuất sao lưu JSON trước khi xóa cài lại ứng dụng để giữ toàn bộ lịch sử giấc ngủ.")
+            Text("Ứng dụng luôn giữ thêm bản sao dự phòng tự động chống lỗi ghi file. Bạn vẫn nên xuất JSON định kỳ trước khi gỡ cài lại.")
                 .font(.caption)
-                .foregroundStyle(SleepTheme.textMuted)
+                .foregroundStyle(palette.textMuted)
 
             HStack(spacing: 10) {
                 Button {
@@ -294,7 +405,7 @@ struct SettingsView: View {
                         .padding(.vertical, 12)
                         .background(
                             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .fill(SleepTheme.bgElevated)
+                                .fill(palette.bgElevated)
                         )
                 }
                 .buttonStyle(.plain)
@@ -318,7 +429,7 @@ struct SettingsView: View {
                         .padding(.vertical, 12)
                         .background(
                             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .fill(SleepTheme.bgElevated)
+                                .fill(palette.bgElevated)
                         )
                 }
                 .buttonStyle(.plain)
@@ -334,14 +445,14 @@ struct SettingsView: View {
                 csvDocument = CSVBackupDocument(text: viewModel.exportCSVString())
                 isExportingCSV = true
             } label: {
-                Label("Xuất bảng CSV (Excel / Numbers)", systemImage: "tablecells")
+                Label("Xuất bảng CSV chuẩn CSD (Excel / Numbers)", systemImage: "tablecells")
                     .font(.subheadline.weight(.medium))
-                    .foregroundStyle(SleepTheme.sleepIndigo)
+                    .foregroundStyle(palette.sleepPrimary)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 11)
                     .background(
                         RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .fill(SleepTheme.sleepIndigo.opacity(0.14))
+                            .fill(palette.sleepPrimary.opacity(0.14))
                     )
             }
             .buttonStyle(.plain)
@@ -349,10 +460,10 @@ struct SettingsView: View {
                 isPresented: $isExportingCSV,
                 document: csvDocument,
                 contentType: .commaSeparatedText,
-                defaultFilename: "NhipNgu-Log-\(backupDateStamp())"
+                defaultFilename: "NhipNgu-CSD-\(backupDateStamp())"
             ) { result in
                 if case .success = result {
-                    viewModel.showToast("Đã xuất file CSV")
+                    viewModel.showToast("Đã xuất file CSV chuẩn CSD")
                 }
             }
         }
@@ -363,19 +474,19 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 10) {
             Label("Tiện ích dữ liệu", systemImage: "wrench.and.screwdriver")
                 .font(.subheadline.weight(.semibold))
-                .foregroundStyle(SleepTheme.textSecondary)
+                .foregroundStyle(palette.textSecondary)
 
             Button {
                 viewModel.seedSampleSevenDays()
             } label: {
                 Label("Thêm dữ liệu mẫu 7 ngày (để test biểu đồ & AI)", systemImage: "sparkles.rectangle.stack")
                     .font(.subheadline.weight(.medium))
-                    .foregroundStyle(SleepTheme.textPrimary)
+                    .foregroundStyle(palette.textPrimary)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(12)
                     .background(
                         RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .fill(SleepTheme.bgElevated)
+                            .fill(palette.bgElevated)
                     )
             }
             .buttonStyle(.plain)
@@ -385,23 +496,23 @@ struct SettingsView: View {
             } label: {
                 Label("Xóa toàn bộ lịch sử giấc ngủ", systemImage: "trash")
                     .font(.subheadline.weight(.medium))
-                    .foregroundStyle(SleepTheme.alertRose)
+                    .foregroundStyle(palette.gentleAlert)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(12)
                     .background(
                         RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .fill(SleepTheme.alertRose.opacity(0.12))
+                            .fill(palette.gentleAlert.opacity(0.12))
                     )
             }
             .buttonStyle(.plain)
 
             HStack {
-                Text("Nhịp Ngủ v1.0 • Thiết kế cho iOS 17")
+                Text("Nhịp Ngủ v2.0 • Chuẩn CSD & CBT-I")
                 Spacer()
                 Text("\(viewModel.sessions.count) bản ghi")
             }
             .font(.caption2)
-            .foregroundStyle(SleepTheme.textMuted)
+            .foregroundStyle(palette.textMuted)
             .padding(.top, 4)
         }
         .nightCard()
@@ -413,19 +524,23 @@ struct SettingsView: View {
                 .font(.caption2.bold())
                 .foregroundStyle(.white)
                 .frame(width: 20, height: 20)
-                .background(Circle().fill(SleepTheme.sleepIndigo.opacity(0.75)))
+                .background(Circle().fill(palette.sleepPrimary.opacity(0.78)))
             Text(text)
                 .font(.caption)
-                .foregroundStyle(SleepTheme.textSecondary)
+                .foregroundStyle(palette.textSecondary)
         }
     }
 
     private func syncLocalStateFromSettings() {
         let s = viewModel.settings
         targetHours = s.targetSleepHours
+        defaultSOL = s.defaultOnsetDelayMinutes
+        napSOL = s.napOnsetDelayMinutes
         defaultBedDate = SleepFormatting.dateFromMinutesOfDay(s.targetBedtimeMinutes)
         defaultWakeDate = SleepFormatting.dateFromMinutesOfDay(s.targetWakeMinutes)
         autoClassifyNap = s.autoClassifyNap
+        nightShieldDefault = s.clockFreeNightShieldDefault
+        paletteStyle = s.paletteStyle
         reminderEnabled = s.forgottenWakeReminderEnabled
         reminderHours = s.forgottenWakeReminderHours
         healthContext = s.userHealthContext

@@ -9,8 +9,9 @@ struct SleepShiftApp: App {
         WindowGroup {
             ContentView()
                 .environmentObject(viewModel)
+                .environment(\.sleepPalette, viewModel.palette)
                 .preferredColorScheme(.dark)
-                .tint(SleepTheme.sleepIndigo)
+                .tint(viewModel.palette.sleepPrimary)
                 .onChange(of: scenePhase) { _, newPhase in
                     if newPhase == .active {
                         viewModel.reload()

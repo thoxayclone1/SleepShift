@@ -1,50 +1,129 @@
 import SwiftUI
 import UIKit
 
-enum SleepTheme {
-    // Deep OLED-friendly night palette (comfortable in dark rooms on iPhone XS Max)
-    static let bgPrimary = Color(red: 0.035, green: 0.047, blue: 0.086)      // #090C16
-    static let bgSecondary = Color(red: 0.067, green: 0.086, blue: 0.145)    // #111625
-    static let bgElevated = Color(red: 0.102, green: 0.129, blue: 0.208)     // #1A2135
-    static let cardStroke = Color.white.opacity(0.08)
+struct AppPalette: Equatable, Sendable {
+    let style: NightPaletteStyle
+    let bgPrimary: Color
+    let bgSecondary: Color
+    let bgElevated: Color
+    let cardStroke: Color
 
-    static let sleepIndigo = Color(red: 0.494, green: 0.549, blue: 0.976)    // #7E8CF9
-    static let sleepViolet = Color(red: 0.655, green: 0.545, blue: 0.980)    // #A78BFA
-    static let wakeAmber = Color(red: 0.961, green: 0.694, blue: 0.243)      // #F5B13E
-    static let wakeCoral = Color(red: 0.976, green: 0.533, blue: 0.349)      // #F98859
-    static let napCyan = Color(red: 0.220, green: 0.741, blue: 0.973)        // #38BDF8
-    static let healthyGreen = Color(red: 0.204, green: 0.827, blue: 0.600)   // #34D399
-    static let warningYellow = Color(red: 0.984, green: 0.749, blue: 0.141)  // #FBBF24
-    static let alertRose = Color(red: 0.957, green: 0.447, blue: 0.537)      // #F47289
+    let sleepPrimary: Color
+    let sleepSecondary: Color
+    let wakePrimary: Color
+    let wakeSecondary: Color
+    let napAccent: Color
+    let healthy: Color
+    let warning: Color
+    let gentleAlert: Color
 
-    static let textPrimary = Color(red: 0.945, green: 0.957, blue: 0.988)
-    static let textSecondary = Color(red: 0.635, green: 0.686, blue: 0.796)
-    static let textMuted = Color(red: 0.447, green: 0.502, blue: 0.616)
+    let textPrimary: Color
+    let textSecondary: Color
+    let textMuted: Color
+    let wakeButtonText: Color
 
-    static let sleepGradient = LinearGradient(
-        colors: [sleepIndigo, sleepViolet],
-        startPoint: .topLeading,
-        endPoint: .bottomTrailing
+    var sleepGradient: LinearGradient {
+        LinearGradient(
+            colors: [sleepPrimary, sleepSecondary],
+            startPoint: .topLeading,
+            endPoint: .bottomTrailing
+        )
+    }
+
+    var wakeGradient: LinearGradient {
+        LinearGradient(
+            colors: [wakePrimary, wakeSecondary],
+            startPoint: .topLeading,
+            endPoint: .bottomTrailing
+        )
+    }
+
+    var backgroundGradient: LinearGradient {
+        switch style {
+        case .midnightIndigo:
+            return LinearGradient(
+                colors: [
+                    Color(red: 0.031, green: 0.043, blue: 0.082),
+                    Color(red: 0.052, green: 0.064, blue: 0.118),
+                    Color(red: 0.028, green: 0.036, blue: 0.070)
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+        case .warmEmber:
+            return LinearGradient(
+                colors: [
+                    Color(red: 0.042, green: 0.028, blue: 0.024),
+                    Color(red: 0.068, green: 0.044, blue: 0.034),
+                    Color(red: 0.036, green: 0.024, blue: 0.020)
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+        }
+    }
+
+    static let midnightIndigo = AppPalette(
+        style: .midnightIndigo,
+        bgPrimary: Color(red: 0.035, green: 0.047, blue: 0.086),
+        bgSecondary: Color(red: 0.067, green: 0.086, blue: 0.145),
+        bgElevated: Color(red: 0.104, green: 0.130, blue: 0.208),
+        cardStroke: Color.white.opacity(0.08),
+        sleepPrimary: Color(red: 0.494, green: 0.549, blue: 0.965),
+        sleepSecondary: Color(red: 0.635, green: 0.535, blue: 0.955),
+        wakePrimary: Color(red: 0.945, green: 0.690, blue: 0.275),
+        wakeSecondary: Color(red: 0.945, green: 0.545, blue: 0.365),
+        napAccent: Color(red: 0.310, green: 0.725, blue: 0.925),
+        healthy: Color(red: 0.271, green: 0.769, blue: 0.588),
+        warning: Color(red: 0.937, green: 0.725, blue: 0.255),
+        gentleAlert: Color(red: 0.875, green: 0.478, blue: 0.545),
+        textPrimary: Color(red: 0.933, green: 0.949, blue: 0.980),
+        textSecondary: Color(red: 0.635, green: 0.686, blue: 0.796),
+        textMuted: Color(red: 0.447, green: 0.502, blue: 0.616),
+        wakeButtonText: Color(red: 0.12, green: 0.08, blue: 0.02)
     )
 
-    static let wakeGradient = LinearGradient(
-        colors: [wakeAmber, wakeCoral],
-        startPoint: .topLeading,
-        endPoint: .bottomTrailing
+    static let warmEmber = AppPalette(
+        style: .warmEmber,
+        bgPrimary: Color(red: 0.043, green: 0.029, blue: 0.024),
+        bgSecondary: Color(red: 0.086, green: 0.059, blue: 0.047),
+        bgElevated: Color(red: 0.133, green: 0.092, blue: 0.075),
+        cardStroke: Color(red: 1.0, green: 0.82, blue: 0.68).opacity(0.09),
+        sleepPrimary: Color(red: 0.851, green: 0.467, blue: 0.271),
+        sleepSecondary: Color(red: 0.710, green: 0.345, blue: 0.263),
+        wakePrimary: Color(red: 0.910, green: 0.660, blue: 0.290),
+        wakeSecondary: Color(red: 0.835, green: 0.502, blue: 0.243),
+        napAccent: Color(red: 0.770, green: 0.555, blue: 0.365),
+        healthy: Color(red: 0.515, green: 0.675, blue: 0.475),
+        warning: Color(red: 0.865, green: 0.625, blue: 0.282),
+        gentleAlert: Color(red: 0.792, green: 0.412, blue: 0.361),
+        textPrimary: Color(red: 0.955, green: 0.905, blue: 0.855),
+        textSecondary: Color(red: 0.718, green: 0.625, blue: 0.555),
+        textMuted: Color(red: 0.498, green: 0.415, blue: 0.355),
+        wakeButtonText: Color(red: 0.11, green: 0.06, blue: 0.02)
     )
 
-    static let backgroundGradient = LinearGradient(
-        colors: [
-            Color(red: 0.031, green: 0.043, blue: 0.082),
-            Color(red: 0.055, green: 0.067, blue: 0.125),
-            Color(red: 0.031, green: 0.039, blue: 0.075)
-        ],
-        startPoint: .top,
-        endPoint: .bottom
-    )
+    static func forStyle(_ style: NightPaletteStyle) -> AppPalette {
+        switch style {
+        case .midnightIndigo: return .midnightIndigo
+        case .warmEmber: return .warmEmber
+        }
+    }
+}
+
+private struct SleepPaletteKey: EnvironmentKey {
+    static let defaultValue: AppPalette = .midnightIndigo
+}
+
+extension EnvironmentValues {
+    var sleepPalette: AppPalette {
+        get { self[SleepPaletteKey.self] }
+        set { self[SleepPaletteKey.self] = newValue }
+    }
 }
 
 struct NightCardModifier: ViewModifier {
+    @Environment(\.sleepPalette) private var palette
     var cornerRadius: CGFloat = 20
     var padding: CGFloat = 16
 
@@ -53,10 +132,10 @@ struct NightCardModifier: ViewModifier {
             .padding(padding)
             .background(
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .fill(SleepTheme.bgSecondary)
+                    .fill(palette.bgSecondary)
                     .overlay(
                         RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                            .strokeBorder(SleepTheme.cardStroke, lineWidth: 1)
+                            .strokeBorder(palette.cardStroke, lineWidth: 1)
                     )
             )
     }
@@ -73,6 +152,12 @@ enum Haptics {
         let generator = UIImpactFeedbackGenerator(style: style)
         generator.prepare()
         generator.impactOccurred()
+    }
+
+    static func softTap() {
+        let generator = UIImpactFeedbackGenerator(style: .soft)
+        generator.prepare()
+        generator.impactOccurred(intensity: 0.55)
     }
 
     static func success() {

@@ -23,13 +23,13 @@ enum NotificationHelper {
             return
         }
 
-        let targetFireDate = active.startTime.addingTimeInterval(settings.forgottenWakeReminderHours * 3600.0)
+        let targetFireDate = active.estimatedSleepOnset.addingTimeInterval(settings.forgottenWakeReminderHours * 3600.0)
         let interval = targetFireDate.timeIntervalSinceNow
         guard interval > 60 else { return }
 
         let content = UNMutableNotificationContent()
         content.title = "Bạn đã thức dậy chưa?"
-        content.body = "Nhịp Ngủ vẫn đang ghi giấc ngủ từ \(SleepFormatting.formatTime(active.startTime)). Mở app hoặc bấm Widget để ghi giờ dậy nhé."
+        content.body = "Nhịp Ngủ vẫn đang ghi giấc từ \(SleepFormatting.formatTime(active.inBedTime)). Chạm Widget hoặc mở app để ghi giờ dậy nhé."
         content.sound = .default
 
         let trigger = UNTimeIntervalNotificationTrigger(timeInterval: interval, repeats: false)

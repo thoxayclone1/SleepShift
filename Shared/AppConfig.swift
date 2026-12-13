@@ -7,6 +7,7 @@ enum AppConfig {
     static let appGroupID = "group.com.sleepshift.nhipngu"
     static let widgetKind = "com.sleepshift.nhipngu.sleepwidget"
     static let dataFileName = "sleep_database_v1.json"
+    static let backupFileName = "sleep_database_v1.backup.json"
     static let darwinChangeNotificationName = "com.sleepshift.nhipngu.dataDidChange"
     static let forgottenWakeNotificationID = "com.sleepshift.nhipngu.forgottenWake"
 }

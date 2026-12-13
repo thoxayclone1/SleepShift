@@ -1,5 +1,5 @@
-import Foundation
 import CoreFoundation
+import Foundation
 import WidgetKit
 
 final class SleepStorageEngine: @unchecked Sendable {
@@ -24,13 +24,20 @@ final class SleepStorageEngine: @unchecked Sendable {
         FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: AppConfig.appGroupID) != nil
     }
 
-    private func storageFileURL() -> URL {
+    private func storageDirectoryURL() -> URL {
         if let groupURL = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: AppConfig.appGroupID) {
-            return groupURL.appendingPathComponent(AppConfig.dataFileName)
+            return groupURL
         }
-        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+        return FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
-        return docs.appendingPathComponent(AppConfig.dataFileName)
+    }
+
+    private func storageFileURL() -> URL {
+        storageDirectoryURL().appendingPathComponent(AppConfig.dataFileName)
+    }
+
+    private func backupFileURL() -> URL {
+        storageDirectoryURL().appendingPathComponent(AppConfig.backupFileName)
     }
 
     func loadDatabase() -> SleepDatabase {
@@ -40,21 +47,31 @@ final class SleepStorageEngine: @unchecked Sendable {
     }
 
     private func readDatabaseUnlocked() -> SleepDatabase {
-        let url = storageFileURL()
-        guard FileManager.default.fileExists(atPath: url.path) else {
-            return .empty
+        let primaryURL = storageFileURL()
+        if let db = readSingleFileUnlocked(primaryURL) {
+            return db
         }
+        // Automatic disaster recovery from rolling backup snapshot
+        let backupURL = backupFileURL()
+        if let recovered = readSingleFileUnlocked(backupURL) {
+            return recovered
+        }
+        return .empty
+    }
 
+    private func readSingleFileUnlocked(_ url: URL) -> SleepDatabase? {
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            return nil
+        }
         var coordinatorError: NSError?
         var loadedData: Data?
         let coordinator = NSFileCoordinator()
         coordinator.coordinate(readingItemAt: url, options: [], error: &coordinatorError) { readURL in
             loadedData = try? Data(contentsOf: readURL)
         }
-
         guard let data = loadedData ?? (try? Data(contentsOf: url)),
               let db = try? decoder.decode(SleepDatabase.self, from: data) else {
-            return .empty
+            return nil
         }
         return db
     }
@@ -63,7 +80,8 @@ final class SleepStorageEngine: @unchecked Sendable {
     func saveDatabase(_ database: SleepDatabase, notifyWidgets: Bool = true) -> SleepDatabase {
         lock.lock()
         var updated = database
-        updated.sessions.sort { $0.startTime > $1.startTime }
+        updated.version = 2
+        updated.sessions.sort { $0.inBedTime > $1.inBedTime }
         updated.lastUpdated = Date()
         writeDatabaseUnlocked(updated)
         lock.unlock()
@@ -76,16 +94,22 @@ final class SleepStorageEngine: @unchecked Sendable {
     }
 
     private func writeDatabaseUnlocked(_ database: SleepDatabase) {
-        let url = storageFileURL()
+        let primaryURL = storageFileURL()
+        let backupURL = backupFileURL()
         guard let data = try? encoder.encode(database) else { return }
+
+        // Keep a rolling copy of the last valid state before replacing primary
+        if let existingData = try? Data(contentsOf: primaryURL), !existingData.isEmpty {
+            try? existingData.write(to: backupURL, options: .atomic)
+        }
 
         var coordinatorError: NSError?
         let coordinator = NSFileCoordinator()
-        coordinator.coordinate(writingItemAt: url, options: .forReplacing, error: &coordinatorError) { writeURL in
+        coordinator.coordinate(writingItemAt: primaryURL, options: .forReplacing, error: &coordinatorError) { writeURL in
             try? data.write(to: writeURL, options: .atomic)
         }
         if coordinatorError != nil {
-            try? data.write(to: url, options: .atomic)
+            try? data.write(to: primaryURL, options: .atomic)
         }
     }
 
@@ -94,7 +118,8 @@ final class SleepStorageEngine: @unchecked Sendable {
         lock.lock()
         var db = readDatabaseUnlocked()
         transform(&db)
-        db.sessions.sort { $0.startTime > $1.startTime }
+        db.version = 2
+        db.sessions.sort { $0.inBedTime > $1.inBedTime }
         db.lastUpdated = Date()
         writeDatabaseUnlocked(db)
         lock.unlock()
@@ -114,58 +139,115 @@ final class SleepStorageEngine: @unchecked Sendable {
     }
 
     @discardableResult
-    func startSleep(at date: Date = Date(), kind: SleepKind? = nil) -> (database: SleepDatabase, started: SleepSession) {
-        var createdSession = SleepSession(startTime: date, endTime: nil, kind: kind ?? .main)
+    func startSleep(
+        at inBedDate: Date = Date(),
+        onsetDelayMinutes: Int? = nil,
+        kind: SleepKind? = nil,
+        initialNote: String? = nil
+    ) -> (database: SleepDatabase, started: SleepSession) {
+        var createdSession = SleepSession(inBedTime: inBedDate)
         let db = mutate { database in
-            // Close any lingering active session cleanly if somehow one exists
+            // Gracefully close any lingering active session if one existed
             for idx in database.sessions.indices where database.sessions[idx].isActive {
-                let end = max(date, database.sessions[idx].startTime.addingTimeInterval(60))
-                database.sessions[idx].endTime = end
+                let end = max(inBedDate, database.sessions[idx].inBedTime.addingTimeInterval(60))
+                database.sessions[idx].wakeTime = end
             }
-            let inferredKind = kind ?? inferInitialKind(for: date, autoClassify: database.settings.autoClassifyNap)
-            createdSession = SleepSession(startTime: date, endTime: nil, kind: inferredKind)
+
+            let resolvedKind = kind ?? inferInitialKind(for: inBedDate, autoClassify: database.settings.autoClassifyNap)
+            let resolvedSOL = max(0, onsetDelayMinutes ?? (
+                resolvedKind == .nap
+                    ? database.settings.napOnsetDelayMinutes
+                    : database.settings.defaultOnsetDelayMinutes
+            ))
+
+            let brainDump = database.settings.pendingBrainDump.trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmedInitial = (initialNote ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let noteToStore = !trimmedInitial.isEmpty ? trimmedInitial : brainDump
+            if !brainDump.isEmpty && trimmedInitial.isEmpty {
+                database.settings.pendingBrainDump = ""
+            }
+
+            createdSession = SleepSession(
+                inBedTime: inBedDate,
+                wakeTime: nil,
+                onsetDelayMinutes: resolvedSOL,
+                awakeDuringNightMinutes: 0,
+                kind: resolvedKind,
+                feeling: nil,
+                note: noteToStore
+            )
             database.sessions.insert(createdSession, at: 0)
         }
         return (db, createdSession)
     }
 
+    enum WakeResult: Sendable {
+        case completed(SleepSession)
+        case discardedTooShort
+        case noActiveSession
+    }
+
     @discardableResult
-    func wakeUp(at date: Date = Date()) -> (database: SleepDatabase, completed: SleepSession?) {
-        var finished: SleepSession?
+    func wakeUp(at wakeDate: Date = Date()) -> (database: SleepDatabase, result: WakeResult) {
+        var outcome: WakeResult = .noActiveSession
         let db = mutate { database in
             guard let idx = database.sessions.firstIndex(where: { $0.isActive }) else {
+                outcome = .noActiveSession
                 return
             }
-            let start = database.sessions[idx].startTime
-            let safeEnd = max(date, start.addingTimeInterval(60))
-            database.sessions[idx].endTime = safeEnd
+
+            let inBed = database.sessions[idx].inBedTime
+            let totalInBedSeconds = wakeDate.timeIntervalSince(inBed)
+
+            // Guard against accidental tap-on / tap-off (< 3 minutes in bed)
+            if totalInBedSeconds < 180 {
+                database.sessions.remove(at: idx)
+                outcome = .discardedTooShort
+                return
+            }
+
+            let safeWake = max(wakeDate, inBed.addingTimeInterval(180))
+            database.sessions[idx].wakeTime = safeWake
+
+            // Edge-case guard: if user woke up before estimated SOL finished, scale SOL sensibly
+            // so actual sleep time is never misleadingly 0 minutes for a short power nap.
+            let tibMinutes = Int(safeWake.timeIntervalSince(inBed) / 60.0)
+            if database.sessions[idx].onsetDelayMinutes >= tibMinutes {
+                database.sessions[idx].onsetDelayMinutes = max(0, min(5, tibMinutes / 4))
+            }
 
             if database.settings.autoClassifyNap {
-                let durationHours = safeEnd.timeIntervalSince(start) / 3600.0
-                let startHour = Calendar.current.component(.hour, from: start)
-                if durationHours < 3.0 && startHour >= 9 && startHour <= 17 {
+                let actualHours = database.sessions[idx].actualSleepSeconds() / 3600.0
+                let startHour = Calendar.current.component(.hour, from: inBed)
+                if actualHours < 3.0 && startHour >= 9 && startHour <= 17 {
                     database.sessions[idx].kind = .nap
-                } else if durationHours >= 3.5 {
+                } else if actualHours >= 3.5 {
                     database.sessions[idx].kind = .main
                 }
             }
-            finished = database.sessions[idx]
+            outcome = .completed(database.sessions[idx])
         }
-        return (db, finished)
+        return (db, outcome)
     }
 
     enum ToggleOutcome: Sendable {
         case startedSleep(SleepSession)
         case wokeUp(SleepSession)
+        case discardedTooShort
     }
 
     @discardableResult
     func toggleSleep(at date: Date = Date()) -> (database: SleepDatabase, outcome: ToggleOutcome) {
         let current = loadDatabase()
         if current.sessions.contains(where: { $0.isActive }) {
-            let result = wakeUp(at: date)
-            if let completed = result.completed {
-                return (result.database, .wokeUp(completed))
+            let wakeRes = wakeUp(at: date)
+            switch wakeRes.result {
+            case .completed(let session):
+                return (wakeRes.database, .wokeUp(session))
+            case .discardedTooShort:
+                return (wakeRes.database, .discardedTooShort)
+            case .noActiveSession:
+                break
             }
         }
         let started = startSleep(at: date)
@@ -173,21 +255,40 @@ final class SleepStorageEngine: @unchecked Sendable {
     }
 
     @discardableResult
-    func adjustActiveStartTime(byMinutes deltaMinutes: Int) -> SleepDatabase {
+    func adjustActiveOnsetDelay(byMinutes deltaMinutes: Int) -> SleepDatabase {
         mutate { database in
             guard let idx = database.sessions.firstIndex(where: { $0.isActive }) else { return }
-            let newStart = database.sessions[idx].startTime.addingTimeInterval(TimeInterval(deltaMinutes * 60))
-            if newStart <= Date() {
-                database.sessions[idx].startTime = newStart
-            }
+            let next = max(0, min(180, database.sessions[idx].onsetDelayMinutes + deltaMinutes))
+            database.sessions[idx].onsetDelayMinutes = next
         }
     }
 
     @discardableResult
-    func cancelActiveSleep() -> SleepDatabase {
+    func setActiveOnsetDelay(minutes: Int) -> SleepDatabase {
         mutate { database in
-            database.sessions.removeAll { $0.isActive }
+            guard let idx = database.sessions.firstIndex(where: { $0.isActive }) else { return }
+            database.sessions[idx].onsetDelayMinutes = max(0, min(180, minutes))
         }
+    }
+
+    @discardableResult
+    func addActiveWASO(minutes: Int) -> SleepDatabase {
+        mutate { database in
+            guard let idx = database.sessions.firstIndex(where: { $0.isActive }) else { return }
+            let next = max(0, min(360, database.sessions[idx].awakeDuringNightMinutes + minutes))
+            database.sessions[idx].awakeDuringNightMinutes = next
+        }
+    }
+
+    @discardableResult
+    func cancelActiveSleep() -> (database: SleepDatabase, cancelled: SleepSession?) {
+        var removed: SleepSession?
+        let db = mutate { database in
+            if let idx = database.sessions.firstIndex(where: { $0.isActive }) {
+                removed = database.sessions.remove(at: idx)
+            }
+        }
+        return (db, removed)
     }
 
     @discardableResult
@@ -202,10 +303,14 @@ final class SleepStorageEngine: @unchecked Sendable {
     }
 
     @discardableResult
-    func deleteSession(id: UUID) -> SleepDatabase {
-        mutate { database in
-            database.sessions.removeAll { $0.id == id }
+    func deleteSession(id: UUID) -> (database: SleepDatabase, deleted: SleepSession?) {
+        var removed: SleepSession?
+        let db = mutate { database in
+            if let idx = database.sessions.firstIndex(where: { $0.id == id }) {
+                removed = database.sessions.remove(at: idx)
+            }
         }
+        return (db, removed)
     }
 
     @discardableResult
@@ -230,24 +335,27 @@ final class SleepStorageEngine: @unchecked Sendable {
     func exportCSVString() -> String {
         let db = loadDatabase()
         let iso = ISO8601DateFormatter()
-        var lines = ["NgayThucDay,BatDau,KetThuc,ThoiLuongPhut,Loai,CamGiac,GhiChu"]
-        for s in db.sessions.sorted(by: { $0.startTime < $1.startTime }) {
+        var lines = ["NgayThucDay,LenGiuong,VaoGiacDuKien,ThucDay,SOL_Phut,WASO_Phut,TIB_Phut,TST_Phut,HieuSuat_PhanTram,Loai,CamGiac,GhiChu"]
+        for s in db.sessions.sorted(by: { $0.inBedTime < $1.inBedTime }) {
             let dayStr = SleepFormatting.formatShortDay(s.anchorDate)
-            let startStr = iso.string(from: s.startTime)
-            let endStr = s.endTime.map { iso.string(from: $0) } ?? ""
-            let mins = Int((s.durationSeconds / 60.0).rounded())
+            let bedStr = iso.string(from: s.inBedTime)
+            let onsetStr = iso.string(from: s.estimatedSleepOnset)
+            let wakeStr = s.wakeTime.map { iso.string(from: $0) } ?? ""
+            let tibMins = Int((s.timeInBedSeconds() / 60.0).rounded())
+            let tstMins = Int((s.actualSleepSeconds() / 60.0).rounded())
+            let seStr = s.sleepEfficiencyPercent().map { String(format: "%.1f", $0) } ?? ""
             let feelingStr = s.feeling?.label ?? ""
             let escapedNote = s.note
                 .replacingOccurrences(of: "\"", with: "\"\"")
                 .replacingOccurrences(of: "\n", with: " ")
-            lines.append("\"\(dayStr)\",\"\(startStr)\",\"\(endStr)\",\(mins),\"\(s.kind.title)\",\"\(feelingStr)\",\"\(escapedNote)\"")
+            lines.append("\"\(dayStr)\",\"\(bedStr)\",\"\(onsetStr)\",\"\(wakeStr)\",\(s.onsetDelayMinutes),\(s.awakeDuringNightMinutes),\(tibMins),\(tstMins),\"\(seStr)\",\"\(s.kind.title)\",\"\(feelingStr)\",\"\(escapedNote)\"")
         }
         return lines.joined(separator: "\n")
     }
 
-    private func inferInitialKind(for startTime: Date, autoClassify: Bool) -> SleepKind {
+    private func inferInitialKind(for inBedTime: Date, autoClassify: Bool) -> SleepKind {
         guard autoClassify else { return .main }
-        let hour = Calendar.current.component(.hour, from: startTime)
+        let hour = Calendar.current.component(.hour, from: inBedTime)
         if hour >= 11 && hour <= 15 {
             return .nap
         }

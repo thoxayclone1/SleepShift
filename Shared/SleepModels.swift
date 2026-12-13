@@ -48,9 +48,9 @@ enum WakeFeeling: Int, Codable, CaseIterable, Identifiable, Sendable {
     var label: String {
         switch self {
         case .great: return "Rất tỉnh táo"
-        case .good: return "Ổn"
+        case .good: return "Ổn định"
         case .tired: return "Hơi mệt"
-        case .exhausted: return "Rất mệt"
+        case .exhausted: return "Mệt mỏi"
         }
     }
 
@@ -64,54 +64,188 @@ enum WakeFeeling: Int, Codable, CaseIterable, Identifiable, Sendable {
     }
 }
 
+enum NightPaletteStyle: String, Codable, CaseIterable, Identifiable, Sendable {
+    case midnightIndigo
+    case warmEmber
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .midnightIndigo: return "Đêm Chàm (OLED)"
+        case .warmEmber: return "Ánh Đỏ Ấm (Bảo vệ Melatonin)"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .midnightIndigo: return "Xanh chàm sâu dịu mắt, hiện đại"
+        case .warmEmber: return "Loại bỏ ánh sáng xanh cho phòng tối hoàn toàn"
+        }
+    }
+}
+
+/// Models a sleep episode following the clinical Consensus Sleep Diary (Carney et al., 2012):
+/// - `inBedTime` (Lights-Out / Going to bed time)
+/// - `onsetDelayMinutes` (SOL: Sleep Onset Latency — time taken to fall asleep)
+/// - `awakeDuringNightMinutes` (WASO: Wake After Sleep Onset — optional middle-of-night wakefulness)
+/// - `wakeTime` (Final awakening time)
+/// Derived: TIB = wakeTime - inBedTime, TST = TIB - SOL - WASO, SE% = TST / TIB * 100.
 struct SleepSession: Identifiable, Codable, Equatable, Hashable, Sendable {
     var id: UUID
-    var startTime: Date
-    var endTime: Date?
+    var inBedTime: Date
+    var wakeTime: Date?
+    var onsetDelayMinutes: Int
+    var awakeDuringNightMinutes: Int
     var kind: SleepKind
     var feeling: WakeFeeling?
     var note: String
 
+    // Legacy aliases for clarity & compatibility
+    var startTime: Date {
+        get { inBedTime }
+        set { inBedTime = newValue }
+    }
+
+    var endTime: Date? {
+        get { wakeTime }
+        set { wakeTime = newValue }
+    }
+
     init(
         id: UUID = UUID(),
-        startTime: Date,
-        endTime: Date? = nil,
+        inBedTime: Date,
+        wakeTime: Date? = nil,
+        onsetDelayMinutes: Int = 20,
+        awakeDuringNightMinutes: Int = 0,
         kind: SleepKind = .main,
         feeling: WakeFeeling? = nil,
         note: String = ""
     ) {
         self.id = id
-        self.startTime = startTime
-        self.endTime = endTime
+        self.inBedTime = inBedTime
+        self.wakeTime = wakeTime
+        self.onsetDelayMinutes = max(0, onsetDelayMinutes)
+        self.awakeDuringNightMinutes = max(0, awakeDuringNightMinutes)
         self.kind = kind
         self.feeling = feeling
         self.note = note
     }
 
-    var isActive: Bool {
-        endTime == nil
+    enum CodingKeys: String, CodingKey {
+        case id
+        case inBedTime
+        case startTime // Legacy v1.0 fallback
+        case wakeTime
+        case endTime   // Legacy v1.0 fallback
+        case onsetDelayMinutes
+        case awakeDuringNightMinutes
+        case kind
+        case feeling
+        case note
     }
 
-    func duration(referenceDate: Date = Date()) -> TimeInterval {
-        let end = endTime ?? referenceDate
-        return max(0, end.timeIntervalSince(startTime))
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        if let bed = try c.decodeIfPresent(Date.self, forKey: .inBedTime) {
+            self.inBedTime = bed
+        } else {
+            self.inBedTime = try c.decode(Date.self, forKey: .startTime)
+        }
+        if let wake = try c.decodeIfPresent(Date.self, forKey: .wakeTime) {
+            self.wakeTime = wake
+        } else {
+            self.wakeTime = try c.decodeIfPresent(Date.self, forKey: .endTime)
+        }
+        self.onsetDelayMinutes = max(0, try c.decodeIfPresent(Int.self, forKey: .onsetDelayMinutes) ?? 0)
+        self.awakeDuringNightMinutes = max(0, try c.decodeIfPresent(Int.self, forKey: .awakeDuringNightMinutes) ?? 0)
+        self.kind = try c.decodeIfPresent(SleepKind.self, forKey: .kind) ?? .main
+        self.feeling = try c.decodeIfPresent(WakeFeeling.self, forKey: .feeling)
+        self.note = try c.decodeIfPresent(String.self, forKey: .note) ?? ""
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(inBedTime, forKey: .inBedTime)
+        try c.encodeIfPresent(wakeTime, forKey: .wakeTime)
+        try c.encode(onsetDelayMinutes, forKey: .onsetDelayMinutes)
+        try c.encode(awakeDuringNightMinutes, forKey: .awakeDuringNightMinutes)
+        try c.encode(kind, forKey: .kind)
+        try c.encodeIfPresent(feeling, forKey: .feeling)
+        try c.encode(note, forKey: .note)
+    }
+
+    var isActive: Bool {
+        wakeTime == nil
+    }
+
+    /// Estimated moment sleep actually began = inBedTime + Sleep Onset Latency (SOL).
+    var estimatedSleepOnset: Date {
+        inBedTime.addingTimeInterval(TimeInterval(onsetDelayMinutes * 60))
+    }
+
+    /// True if currently in bed and still within the estimated Sleep Onset Latency window.
+    func isFallingAsleep(at referenceDate: Date = Date()) -> Bool {
+        isActive && referenceDate < estimatedSleepOnset
+    }
+
+    /// Total Time in Bed (TIB) in seconds.
+    func timeInBedSeconds(referenceDate: Date = Date()) -> TimeInterval {
+        let end = wakeTime ?? referenceDate
+        return max(0, end.timeIntervalSince(inBedTime))
+    }
+
+    /// Actual Total Sleep Time (TST) in seconds = max(0, TIB - SOL - WASO).
+    func actualSleepSeconds(referenceDate: Date = Date()) -> TimeInterval {
+        let tib = timeInBedSeconds(referenceDate: referenceDate)
+        let awakeSeconds = TimeInterval((onsetDelayMinutes + awakeDuringNightMinutes) * 60)
+        return max(0, tib - awakeSeconds)
     }
 
     var durationSeconds: TimeInterval {
-        duration()
+        actualSleepSeconds()
     }
 
     var durationHours: Double {
         durationSeconds / 3600.0
     }
 
-    /// Anchor date used to group sessions by wake-up day (falls back to startTime if still sleeping).
+    var timeInBedHours: Double {
+        timeInBedSeconds() / 3600.0
+    }
+
+    /// Clinical Sleep Efficiency (SE%) = (TST / TIB) * 100. Returns nil for very short sessions (< 15 min TIB).
+    func sleepEfficiencyPercent(referenceDate: Date = Date()) -> Double? {
+        let tib = timeInBedSeconds(referenceDate: referenceDate)
+        guard tib >= 900 else { return nil }
+        let tst = actualSleepSeconds(referenceDate: referenceDate)
+        return min(100.0, max(0.0, (tst / tib) * 100.0))
+    }
+
+    /// Circadian Sleep Midpoint (halfway between estimatedSleepOnset and wakeTime).
+    var sleepMidpoint: Date? {
+        guard let wake = wakeTime else { return nil }
+        let onset = min(estimatedSleepOnset, wake)
+        return onset.addingTimeInterval(wake.timeIntervalSince(onset) / 2.0)
+    }
+
+    /// Anchor date used to group sessions by wake-up day (falls back to inBedTime if still sleeping).
     var anchorDate: Date {
-        endTime ?? startTime
+        wakeTime ?? inBedTime
     }
 
     var anchorDayStart: Date {
         Calendar.current.startOfDay(for: anchorDate)
+    }
+
+    /// Checks whether this session's in-bed span overlaps another session.
+    func overlaps(with other: SleepSession) -> Bool {
+        guard id != other.id else { return false }
+        let myEnd = wakeTime ?? Date()
+        let otherEnd = other.wakeTime ?? Date()
+        return inBedTime < otherEnd && other.inBedTime < myEnd
     }
 }
 
@@ -119,20 +253,90 @@ struct UserSleepSettings: Codable, Equatable, Sendable {
     var targetSleepHours: Double
     var targetBedtimeMinutes: Int
     var targetWakeMinutes: Int
+    var defaultOnsetDelayMinutes: Int
+    var napOnsetDelayMinutes: Int
     var autoClassifyNap: Bool
     var forgottenWakeReminderEnabled: Bool
     var forgottenWakeReminderHours: Double
+    var clockFreeNightShieldDefault: Bool
+    var paletteStyle: NightPaletteStyle
     var userHealthContext: String
+    var pendingBrainDump: String
 
     static let `default` = UserSleepSettings(
         targetSleepHours: 7.5,
-        targetBedtimeMinutes: 23 * 60,       // 23:00
-        targetWakeMinutes: 6 * 60 + 30,      // 06:30
+        targetBedtimeMinutes: 23 * 60,        // 23:00
+        targetWakeMinutes: 6 * 60 + 30,       // 06:30
+        defaultOnsetDelayMinutes: 20,         // Clinical average SOL ~20 min
+        napOnsetDelayMinutes: 10,             // Short latency for daytime naps
         autoClassifyNap: true,
         forgottenWakeReminderEnabled: false,
         forgottenWakeReminderHours: 10.0,
-        userHealthContext: ""
+        clockFreeNightShieldDefault: false,
+        paletteStyle: .midnightIndigo,
+        userHealthContext: "",
+        pendingBrainDump: ""
     )
+
+    enum CodingKeys: String, CodingKey {
+        case targetSleepHours
+        case targetBedtimeMinutes
+        case targetWakeMinutes
+        case defaultOnsetDelayMinutes
+        case napOnsetDelayMinutes
+        case autoClassifyNap
+        case forgottenWakeReminderEnabled
+        case forgottenWakeReminderHours
+        case clockFreeNightShieldDefault
+        case paletteStyle
+        case userHealthContext
+        case pendingBrainDump
+    }
+
+    init(
+        targetSleepHours: Double,
+        targetBedtimeMinutes: Int,
+        targetWakeMinutes: Int,
+        defaultOnsetDelayMinutes: Int,
+        napOnsetDelayMinutes: Int,
+        autoClassifyNap: Bool,
+        forgottenWakeReminderEnabled: Bool,
+        forgottenWakeReminderHours: Double,
+        clockFreeNightShieldDefault: Bool,
+        paletteStyle: NightPaletteStyle,
+        userHealthContext: String,
+        pendingBrainDump: String
+    ) {
+        self.targetSleepHours = targetSleepHours
+        self.targetBedtimeMinutes = targetBedtimeMinutes
+        self.targetWakeMinutes = targetWakeMinutes
+        self.defaultOnsetDelayMinutes = defaultOnsetDelayMinutes
+        self.napOnsetDelayMinutes = napOnsetDelayMinutes
+        self.autoClassifyNap = autoClassifyNap
+        self.forgottenWakeReminderEnabled = forgottenWakeReminderEnabled
+        self.forgottenWakeReminderHours = forgottenWakeReminderHours
+        self.clockFreeNightShieldDefault = clockFreeNightShieldDefault
+        self.paletteStyle = paletteStyle
+        self.userHealthContext = userHealthContext
+        self.pendingBrainDump = pendingBrainDump
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = UserSleepSettings.default
+        self.targetSleepHours = try c.decodeIfPresent(Double.self, forKey: .targetSleepHours) ?? d.targetSleepHours
+        self.targetBedtimeMinutes = try c.decodeIfPresent(Int.self, forKey: .targetBedtimeMinutes) ?? d.targetBedtimeMinutes
+        self.targetWakeMinutes = try c.decodeIfPresent(Int.self, forKey: .targetWakeMinutes) ?? d.targetWakeMinutes
+        self.defaultOnsetDelayMinutes = try c.decodeIfPresent(Int.self, forKey: .defaultOnsetDelayMinutes) ?? d.defaultOnsetDelayMinutes
+        self.napOnsetDelayMinutes = try c.decodeIfPresent(Int.self, forKey: .napOnsetDelayMinutes) ?? d.napOnsetDelayMinutes
+        self.autoClassifyNap = try c.decodeIfPresent(Bool.self, forKey: .autoClassifyNap) ?? d.autoClassifyNap
+        self.forgottenWakeReminderEnabled = try c.decodeIfPresent(Bool.self, forKey: .forgottenWakeReminderEnabled) ?? d.forgottenWakeReminderEnabled
+        self.forgottenWakeReminderHours = try c.decodeIfPresent(Double.self, forKey: .forgottenWakeReminderHours) ?? d.forgottenWakeReminderHours
+        self.clockFreeNightShieldDefault = try c.decodeIfPresent(Bool.self, forKey: .clockFreeNightShieldDefault) ?? d.clockFreeNightShieldDefault
+        self.paletteStyle = try c.decodeIfPresent(NightPaletteStyle.self, forKey: .paletteStyle) ?? d.paletteStyle
+        self.userHealthContext = try c.decodeIfPresent(String.self, forKey: .userHealthContext) ?? d.userHealthContext
+        self.pendingBrainDump = try c.decodeIfPresent(String.self, forKey: .pendingBrainDump) ?? d.pendingBrainDump
+    }
 }
 
 struct SleepDatabase: Codable, Equatable, Sendable {
@@ -142,7 +346,7 @@ struct SleepDatabase: Codable, Equatable, Sendable {
     var lastUpdated: Date
 
     static let empty = SleepDatabase(
-        version: 1,
+        version: 2,
         sessions: [],
         settings: .default,
         lastUpdated: Date()
@@ -231,20 +435,6 @@ enum SleepFormatting {
         formatter.locale = vietnameseLocale
         formatter.dateFormat = "dd/MM/yyyy"
         return "\(formatWeekdayShort(date)) • \(formatter.string(from: date))"
-    }
-
-    static func formatSignedMinutes(_ minutes: Int) -> String {
-        let absVal = abs(minutes)
-        let h = absVal / 60
-        let m = absVal % 60
-        let prefix = minutes >= 0 ? "+" : "-"
-        if h == 0 {
-            return "\(prefix)\(m)p"
-        }
-        if m == 0 {
-            return "\(prefix)\(h)g"
-        }
-        return "\(prefix)\(h)g \(m)p"
     }
 
     static func dateFromMinutesOfDay(_ minutes: Int, on referenceDay: Date = Date()) -> Date {
