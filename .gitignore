@@ -1,0 +1,15 @@
+# Xcode & build outputs
+*.xcodeproj/
+*.xcworkspace/
+build/
+dist/
+DerivedData/
+*.ipa
+*.tipa
+
+# macOS & Windows metadata
+.DS_Store
+Thumbs.db
+Desktop.ini
+*.user
+*.xcuserstate
