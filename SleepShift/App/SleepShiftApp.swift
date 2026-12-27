@@ -1,6 +1,5 @@
 import SwiftUI
 
-@main
 struct SleepShiftApp: App {
     @StateObject private var viewModel = SleepViewModel()
     @Environment(\.scenePhase) private var scenePhase

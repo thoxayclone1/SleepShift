@@ -134,7 +134,7 @@ struct AutoDetectSleepSheet: View {
             if viewModel.isScanningAutoSleep && viewModel.unloggedDetectedCandidates.isEmpty {
                 HStack(spacing: 10) {
                     ProgressView()
-                    Text("Đang dò lịch sử tắt màn hình & cảm biến 28 giờ qua...")
+                    Text("Đang dò Pin 24h, Thời gian sử dụng, Biome & cảm biến 30 giờ qua...")
                         .font(.caption)
                         .foregroundStyle(palette.textSecondary)
                 }

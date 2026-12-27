@@ -237,7 +237,7 @@ struct SettingsView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Tự gợi ý khi mở app buổi sáng")
                         .font(.subheadline)
-                    Text("Tự dò khoảng tắt màn hình dài (≥2.5g) chưa ghi và đặt SOL = 0p")
+                    Text("Tự dò qua Pin 24h, Thời gian sử dụng & Biome (chỉ-đọc, đặt SOL = 0p)")
                         .font(.caption)
                         .foregroundStyle(palette.textMuted)
                 }
@@ -598,7 +598,7 @@ struct SettingsView: View {
             .buttonStyle(.plain)
 
             HStack {
-                Text("Nhịp Ngủ v2.1 • Chuẩn CSD, CBT-I & Tự dò ngủ quên")
+                Text("Nhịp Ngủ v2.2 • Pin Powerlog, Screen Time & CBT-I")
                 Spacer()
                 Text("\(viewModel.sessions.count) bản ghi")
             }
