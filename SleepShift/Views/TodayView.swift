@@ -8,6 +8,8 @@ struct TodayView: View {
     @State private var showAddSheet = false
     @State private var showWindDownSheet = false
     @State private var showCycleSheet = false
+    @State private var showAutoDetectSheet = false
+    @State private var autoDetectPreselected: DetectedSleepCandidate?
     @State private var editingSession: SleepSession?
     @State private var showCancelActiveConfirm = false
 
@@ -29,6 +31,11 @@ struct TodayView: View {
                 ScrollView {
                     VStack(spacing: 16) {
                         headerBar
+
+                        if let forgotten = viewModel.suggestedForgottenSleep {
+                            forgottenSleepBanner(forgotten)
+                        }
+
                         heroSleepCard
 
                         if let candidate = viewModel.recentCheckInCandidate {
@@ -61,6 +68,9 @@ struct TodayView: View {
             }
             .sheet(isPresented: $showCycleSheet) {
                 SleepCycleSheet()
+            }
+            .sheet(isPresented: $showAutoDetectSheet) {
+                AutoDetectSleepSheet(preselectedCandidate: autoDetectPreselected)
             }
             .sheet(item: $editingSession) { session in
                 SessionEditorSheet(
@@ -249,16 +259,24 @@ struct TodayView: View {
 
                 Divider().overlay(palette.cardStroke)
 
-                // Genuine pre-sleep companion actions
-                HStack(spacing: 8) {
-                    quickPillButton("Thở 4-7-8", icon: "wind") {
-                        showWindDownSheet = true
+                // Genuine pre-sleep & forgotten-sleep companion actions (2x2 generous tap grid)
+                VStack(spacing: 8) {
+                    HStack(spacing: 8) {
+                        quickPillButton("Ngủ quên?", icon: "sparkle.magnifyingglass") {
+                            autoDetectPreselected = nil
+                            showAutoDetectSheet = true
+                        }
+                        quickPillButton("Ngủ trưa", icon: "cloud.moon.fill") {
+                            viewModel.startSleep(kind: .nap)
+                        }
                     }
-                    quickPillButton("Chu kỳ 90p", icon: "alarm") {
-                        showCycleSheet = true
-                    }
-                    quickPillButton("Ngủ trưa", icon: "cloud.moon.fill") {
-                        viewModel.startSleep(kind: .nap)
+                    HStack(spacing: 8) {
+                        quickPillButton("Thở 4-7-8", icon: "wind") {
+                            showWindDownSheet = true
+                        }
+                        quickPillButton("Chu kỳ 90p", icon: "alarm") {
+                            showCycleSheet = true
+                        }
                     }
                 }
             }
@@ -380,6 +398,103 @@ struct TodayView: View {
                 }
             }
         }
+    }
+
+    private func forgottenSleepBanner(_ cand: DetectedSleepCandidate) -> some View {
+        VStack(alignment: .leading, spacing: 11) {
+            HStack(alignment: .top) {
+                HStack(spacing: 8) {
+                    Image(systemName: cand.source.iconName)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(palette.wakePrimary)
+                        .frame(width: 34, height: 34)
+                        .background(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .fill(palette.wakePrimary.opacity(0.16))
+                        )
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Phát hiện bạn vừa ngủ quên?")
+                            .font(.subheadline.weight(.bold))
+                            .foregroundStyle(palette.textPrimary)
+                        Text(cand.source.shortBadge)
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(cand.source.priority >= 2 ? palette.healthy : palette.warning)
+                    }
+                }
+
+                Spacer()
+
+                Button {
+                    withAnimation {
+                        viewModel.dismissDetectedCandidate(cand)
+                    }
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.caption.bold())
+                        .foregroundStyle(palette.textMuted)
+                        .padding(6)
+                }
+                .buttonStyle(.plain)
+            }
+
+            HStack(alignment: .firstTextBaseline) {
+                Text("\(SleepFormatting.formatTime(cand.inBedTime)) → \(SleepFormatting.formatTime(cand.wakeTime))")
+                    .font(.title3.bold().monospacedDigit())
+                    .foregroundStyle(palette.textPrimary)
+                Spacer()
+                Text("\(SleepFormatting.formatDuration(cand.durationSeconds, compact: true)) • SOL 0p")
+                    .font(.caption.weight(.bold).monospacedDigit())
+                    .foregroundStyle(palette.sleepPrimary)
+            }
+
+            Text(cand.detailSummary)
+                .font(.caption2)
+                .foregroundStyle(palette.textSecondary)
+
+            HStack(spacing: 10) {
+                Button {
+                    viewModel.acceptDetectedCandidate(cand)
+                } label: {
+                    Label("Lưu ngay", systemImage: "checkmark")
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(.white)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                        .background(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .fill(palette.sleepGradient)
+                        )
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    autoDetectPreselected = cand
+                    showAutoDetectSheet = true
+                } label: {
+                    Text("Chỉnh giờ")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(palette.textPrimary)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+                        .background(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .fill(palette.bgElevated)
+                                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(palette.cardStroke, lineWidth: 1))
+                        )
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(14)
+        .background(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .fill(palette.bgSecondary)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 20, style: .continuous)
+                        .strokeBorder(palette.wakePrimary.opacity(0.38), lineWidth: 1.2)
+                )
+        )
     }
 
     private var cycleQuickStrip: some View {

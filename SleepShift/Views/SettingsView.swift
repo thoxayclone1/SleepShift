@@ -50,6 +50,7 @@ struct SettingsView: View {
     @State private var defaultBedDate: Date = SleepFormatting.dateFromMinutesOfDay(23 * 60)
     @State private var defaultWakeDate: Date = SleepFormatting.dateFromMinutesOfDay(6 * 60 + 30)
     @State private var autoClassifyNap: Bool = true
+    @State private var autoDetectForgottenSleep: Bool = true
     @State private var nightShieldDefault: Bool = false
     @State private var paletteStyle: NightPaletteStyle = .midnightIndigo
     @State private var reminderEnabled: Bool = false
@@ -76,6 +77,7 @@ struct SettingsView: View {
                 ScrollView {
                     VStack(spacing: 16) {
                         onsetAndGoalsCard
+                        autoDetectCard
                         nightErgonomicsCard
                         healthProfileCard
                         reminderCard
@@ -200,6 +202,95 @@ struct SettingsView: View {
             .tint(palette.sleepPrimary)
             .onChange(of: autoClassifyNap) { _, newValue in
                 viewModel.updateSettings { $0.autoClassifyNap = newValue }
+            }
+        }
+        .nightCard()
+    }
+
+    private var autoDetectCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Label("Tự phát hiện ngủ quên (TrollStore)", systemImage: "sparkle.magnifyingglass")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(palette.textPrimary)
+                Spacer()
+                Button {
+                    Task {
+                        await viewModel.runAutoSleepScan(requestMotionPermission: true)
+                    }
+                } label: {
+                    if viewModel.isScanningAutoSleep {
+                        ProgressView().scaleEffect(0.75)
+                    } else {
+                        Text("Quét thử")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(palette.sleepPrimary)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 4)
+                            .background(Capsule().fill(palette.sleepPrimary.opacity(0.15)))
+                    }
+                }
+                .buttonStyle(.plain)
+            }
+
+            Toggle(isOn: $autoDetectForgottenSleep) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Tự gợi ý khi mở app buổi sáng")
+                        .font(.subheadline)
+                    Text("Tự dò khoảng tắt màn hình dài (≥2.5g) chưa ghi và đặt SOL = 0p")
+                        .font(.caption)
+                        .foregroundStyle(palette.textMuted)
+                }
+            }
+            .tint(palette.sleepPrimary)
+            .onChange(of: autoDetectForgottenSleep) { _, newValue in
+                viewModel.updateSettings { $0.autoDetectForgottenSleepEnabled = newValue }
+            }
+
+            if !viewModel.autoDetectDiagnostics.isEmpty {
+                Divider().overlay(palette.cardStroke)
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Trạng thái nguồn dò trên máy này:")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(palette.textSecondary)
+
+                    ForEach(viewModel.autoDetectDiagnostics) { diag in
+                        HStack(alignment: .top, spacing: 8) {
+                            Circle()
+                                .fill(diag.available && diag.eventCount > 0
+                                      ? palette.healthy
+                                      : (diag.available ? palette.warning : palette.textMuted))
+                                .frame(width: 7, height: 7)
+                                .padding(.top, 5)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(diag.name)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(palette.textPrimary)
+                                Text(diag.summary)
+                                    .font(.caption2)
+                                    .foregroundStyle(palette.textMuted)
+                            }
+                        }
+                    }
+
+                    if let top = viewModel.autoDetectedCandidates.first {
+                        HStack(spacing: 6) {
+                            Image(systemName: "checkmark.seal.fill")
+                                .font(.caption2)
+                                .foregroundStyle(palette.healthy)
+                            Text("Phát hiện gần nhất: \(SleepFormatting.formatTime(top.inBedTime)) → \(SleepFormatting.formatTime(top.wakeTime)) (\(SleepFormatting.formatDuration(top.durationSeconds, compact: true)))")
+                                .font(.caption2.weight(.medium).monospacedDigit())
+                                .foregroundStyle(palette.textSecondary)
+                        }
+                        .padding(8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .fill(palette.bgElevated)
+                        )
+                    }
+                }
             }
         }
         .nightCard()
@@ -507,7 +598,7 @@ struct SettingsView: View {
             .buttonStyle(.plain)
 
             HStack {
-                Text("Nhịp Ngủ v2.0 • Chuẩn CSD & CBT-I")
+                Text("Nhịp Ngủ v2.1 • Chuẩn CSD, CBT-I & Tự dò ngủ quên")
                 Spacer()
                 Text("\(viewModel.sessions.count) bản ghi")
             }
@@ -539,6 +630,7 @@ struct SettingsView: View {
         defaultBedDate = SleepFormatting.dateFromMinutesOfDay(s.targetBedtimeMinutes)
         defaultWakeDate = SleepFormatting.dateFromMinutesOfDay(s.targetWakeMinutes)
         autoClassifyNap = s.autoClassifyNap
+        autoDetectForgottenSleep = s.autoDetectForgottenSleepEnabled
         nightShieldDefault = s.clockFreeNightShieldDefault
         paletteStyle = s.paletteStyle
         reminderEnabled = s.forgottenWakeReminderEnabled

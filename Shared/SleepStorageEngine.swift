@@ -21,11 +21,37 @@ final class SleepStorageEngine: @unchecked Sendable {
     }
 
     var isUsingAppGroup: Bool {
-        FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: AppConfig.appGroupID) != nil
+        resolvedAppGroupURL() != nil
+    }
+
+    private func resolvedAppGroupURL() -> URL? {
+        if let standard = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: AppConfig.appGroupID) {
+            return standard
+        }
+        // Fail-safe lookup when main app runs unsandboxed under TrollStore:
+        // locate the exact AppGroup UUID container shared with the sandboxed Widget extension.
+        let sharedRoot = URL(fileURLWithPath: "/private/var/mobile/Containers/Shared/AppGroup", isDirectory: true)
+        guard let folders = try? FileManager.default.contentsOfDirectory(
+            at: sharedRoot,
+            includingPropertiesForKeys: nil,
+            options: [.skipsHiddenFiles]
+        ) else {
+            return nil
+        }
+        for folder in folders {
+            let metaURL = folder.appendingPathComponent(".com.apple.mobile_container_manager.metadata.plist")
+            if let data = try? Data(contentsOf: metaURL),
+               let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+               let identifier = plist["MCMMetadataIdentifier"] as? String,
+               identifier == AppConfig.appGroupID {
+                return folder
+            }
+        }
+        return nil
     }
 
     private func storageDirectoryURL() -> URL {
-        if let groupURL = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: AppConfig.appGroupID) {
+        if let groupURL = resolvedAppGroupURL() {
             return groupURL
         }
         return FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first

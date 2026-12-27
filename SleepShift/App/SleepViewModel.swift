@@ -15,6 +15,10 @@ final class SleepViewModel: ObservableObject {
     @Published var dismissedCheckInSessionID: UUID?
     @Published var toast: ToastNotice?
     @Published var isNightShieldActive: Bool = false
+    @Published private(set) var autoDetectedCandidates: [DetectedSleepCandidate] = []
+    @Published private(set) var autoDetectDiagnostics: [SourceDiagnostic] = []
+    @Published private(set) var isScanningAutoSleep: Bool = false
+    @Published var dismissedAutoCandidateIDs: Set<String> = []
 
     private enum UndoAction {
         case restoreSession(SleepSession)
@@ -23,6 +27,7 @@ final class SleepViewModel: ObservableObject {
     private let store = SleepStorageEngine.shared
     private var cancellables = Set<AnyCancellable>()
     private var toastTask: Task<Void, Never>?
+    private var lastAutoScanDate: Date?
     private var pendingUndo: UndoAction?
 
     init() {
@@ -37,6 +42,10 @@ final class SleepViewModel: ObservableObject {
                 self?.reload()
             }
             .store(in: &cancellables)
+
+        Task { [weak self] in
+            await self?.runAutoSleepScanIfNeeded()
+        }
     }
 
     var sessions: [SleepSession] {
@@ -80,6 +89,28 @@ final class SleepViewModel: ObservableObject {
         return latest
     }
 
+    /// Top unlogged forgotten-sleep suggestion shown automatically on TodayView when the user wakes up after passing out.
+    var suggestedForgottenSleep: DetectedSleepCandidate? {
+        guard settings.autoDetectForgottenSleepEnabled,
+              activeSession == nil else {
+            return nil
+        }
+        let now = Date()
+        return autoDetectedCandidates.first { cand in
+            guard !dismissedAutoCandidateIDs.contains(cand.id) else { return false }
+            guard cand.durationSeconds >= 2.5 * 3600 else { return false }
+            guard now.timeIntervalSince(cand.wakeTime) <= 6 * 3600 else { return false }
+            return !sessions.contains(where: { cand.overlapsSignificantly(with: $0) })
+        }
+    }
+
+    /// Unlogged detected windows (including shorter naps >= 90 min) shown inside the manual "Ngủ quên?" recovery sheet.
+    var unloggedDetectedCandidates: [DetectedSleepCandidate] {
+        autoDetectedCandidates.filter { cand in
+            !sessions.contains(where: { cand.overlapsSignificantly(with: $0) })
+        }
+    }
+
     func reload() {
         let fresh = store.loadDatabase()
         if fresh != database {
@@ -87,8 +118,71 @@ final class SleepViewModel: ObservableObject {
         }
         if activeSession == nil {
             isNightShieldActive = false
+            Task { [weak self] in
+                await self?.runAutoSleepScanIfNeeded()
+            }
         }
         syncNotifications()
+    }
+
+    func runAutoSleepScanIfNeeded() async {
+        guard settings.autoDetectForgottenSleepEnabled, activeSession == nil else { return }
+        if let last = lastAutoScanDate, Date().timeIntervalSince(last) < 120 {
+            return
+        }
+        await runAutoSleepScan(requestMotionPermission: false)
+    }
+
+    func runAutoSleepScan(requestMotionPermission: Bool = false) async {
+        guard !isScanningAutoSleep else { return }
+        isScanningAutoSleep = true
+        defer { isScanningAutoSleep = false }
+
+        let result = await AutoSleepDetector.scan(
+            lookbackHours: 28.0,
+            minGapMinutes: 90.0,
+            requestMotionPermissionIfNeeded: requestMotionPermission
+        )
+        self.autoDetectedCandidates = result.candidates
+        self.autoDetectDiagnostics = result.diagnostics
+        self.lastAutoScanDate = result.scannedAt
+    }
+
+    func acceptDetectedCandidate(
+        _ candidate: DetectedSleepCandidate,
+        inBedTime: Date? = nil,
+        wakeTime: Date? = nil,
+        onsetDelayMinutes: Int? = nil,
+        wasoMinutes: Int? = nil,
+        kind: SleepKind? = nil,
+        feeling: WakeFeeling? = nil,
+        note: String? = nil
+    ) {
+        let start = inBedTime ?? candidate.inBedTime
+        let end = wakeTime ?? candidate.wakeTime
+        let sol = onsetDelayMinutes ?? candidate.suggestedOnsetDelayMinutes
+        let waso = wasoMinutes ?? candidate.estimatedBriefWakeMinutes
+        let finalNote: String = {
+            let trimmed = (note ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { return trimmed }
+            return "Ngủ quên (tự dò: \(candidate.source.title))"
+        }()
+
+        let session = SleepSession(
+            inBedTime: start,
+            wakeTime: end,
+            onsetDelayMinutes: sol,
+            awakeDuringNightMinutes: waso,
+            kind: kind ?? candidate.suggestedKind,
+            feeling: feeling,
+            note: finalNote
+        )
+        saveSession(session)
+        dismissedAutoCandidateIDs.insert(candidate.id)
+    }
+
+    func dismissDetectedCandidate(_ candidate: DetectedSleepCandidate) {
+        dismissedAutoCandidateIDs.insert(candidate.id)
     }
 
     func startSleep(onsetDelayMinutes: Int? = nil, kind: SleepKind? = nil, note: String? = nil) {

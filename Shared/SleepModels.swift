@@ -259,6 +259,7 @@ struct UserSleepSettings: Codable, Equatable, Sendable {
     var forgottenWakeReminderEnabled: Bool
     var forgottenWakeReminderHours: Double
     var clockFreeNightShieldDefault: Bool
+    var autoDetectForgottenSleepEnabled: Bool
     var paletteStyle: NightPaletteStyle
     var userHealthContext: String
     var pendingBrainDump: String
@@ -273,6 +274,7 @@ struct UserSleepSettings: Codable, Equatable, Sendable {
         forgottenWakeReminderEnabled: false,
         forgottenWakeReminderHours: 10.0,
         clockFreeNightShieldDefault: false,
+        autoDetectForgottenSleepEnabled: true,
         paletteStyle: .midnightIndigo,
         userHealthContext: "",
         pendingBrainDump: ""
@@ -288,6 +290,7 @@ struct UserSleepSettings: Codable, Equatable, Sendable {
         case forgottenWakeReminderEnabled
         case forgottenWakeReminderHours
         case clockFreeNightShieldDefault
+        case autoDetectForgottenSleepEnabled
         case paletteStyle
         case userHealthContext
         case pendingBrainDump
@@ -303,6 +306,7 @@ struct UserSleepSettings: Codable, Equatable, Sendable {
         forgottenWakeReminderEnabled: Bool,
         forgottenWakeReminderHours: Double,
         clockFreeNightShieldDefault: Bool,
+        autoDetectForgottenSleepEnabled: Bool = true,
         paletteStyle: NightPaletteStyle,
         userHealthContext: String,
         pendingBrainDump: String
@@ -316,6 +320,7 @@ struct UserSleepSettings: Codable, Equatable, Sendable {
         self.forgottenWakeReminderEnabled = forgottenWakeReminderEnabled
         self.forgottenWakeReminderHours = forgottenWakeReminderHours
         self.clockFreeNightShieldDefault = clockFreeNightShieldDefault
+        self.autoDetectForgottenSleepEnabled = autoDetectForgottenSleepEnabled
         self.paletteStyle = paletteStyle
         self.userHealthContext = userHealthContext
         self.pendingBrainDump = pendingBrainDump
@@ -333,6 +338,7 @@ struct UserSleepSettings: Codable, Equatable, Sendable {
         self.forgottenWakeReminderEnabled = try c.decodeIfPresent(Bool.self, forKey: .forgottenWakeReminderEnabled) ?? d.forgottenWakeReminderEnabled
         self.forgottenWakeReminderHours = try c.decodeIfPresent(Double.self, forKey: .forgottenWakeReminderHours) ?? d.forgottenWakeReminderHours
         self.clockFreeNightShieldDefault = try c.decodeIfPresent(Bool.self, forKey: .clockFreeNightShieldDefault) ?? d.clockFreeNightShieldDefault
+        self.autoDetectForgottenSleepEnabled = try c.decodeIfPresent(Bool.self, forKey: .autoDetectForgottenSleepEnabled) ?? d.autoDetectForgottenSleepEnabled
         self.paletteStyle = try c.decodeIfPresent(NightPaletteStyle.self, forKey: .paletteStyle) ?? d.paletteStyle
         self.userHealthContext = try c.decodeIfPresent(String.self, forKey: .userHealthContext) ?? d.userHealthContext
         self.pendingBrainDump = try c.decodeIfPresent(String.self, forKey: .pendingBrainDump) ?? d.pendingBrainDump

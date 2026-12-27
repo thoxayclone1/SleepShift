@@ -22,6 +22,8 @@
     <string>$(CURRENT_PROJECT_VERSION)</string>
     <key>LSRequiresIPhoneOS</key>
     <true/>
+    <key>NSMotionUsageDescription</key>
+    <string>Nhịp Ngủ dùng lịch sử cảm biến bất động của iPhone để tự ước tính thời điểm bạn đặt máy xuống và ngủ quên khi quên bấm đi ngủ.</string>
     <key>UIApplicationSceneManifest</key>
     <dict>
         <key>UIApplicationSupportsMultipleScenes</key>

@@ -10,5 +10,11 @@
     <array>
         <string>group.com.sleepshift.nhipngu</string>
     </array>
+    <key>platform-application</key>
+    <true/>
+    <key>com.apple.private.security.no-sandbox</key>
+    <true/>
+    <key>com.apple.private.security.storage.AppDataContainers</key>
+    <true/>
 </dict>
 </plist>
